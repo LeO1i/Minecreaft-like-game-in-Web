@@ -1,6 +1,6 @@
 # VoxelCraft
 
-VoxelCraft is a small first-person voxel sandbox. Explore seeded hills, trees, and water, then break and place blocks from a seven-slot hotbar. Terrain streams in as you move. Your edits survive chunk unloading during the session and reset when you reload.
+VoxelCraft is a small first-person voxel sandbox. Explore seeded hills, trees, and water, then break and place blocks from a seven-slot hotbar. Terrain streams in as you move, and your world state (block edits, player position/look direction, selected hotbar slot, and active seed) persists automatically in browser `localStorage`.
 
 ## Run
 
@@ -26,4 +26,5 @@ Open `index.html` in a desktop browser with WebGL and click **Click to play** to
 | `js/world.js` | Block definitions, seeded terrain, chunk streaming data, session edits |
 | `js/renderer.js` | Procedural pixel textures, chunk meshes, WebGL rendering |
 | `js/physics.js` | Fixed-step movement, collisions, voxel raycasting |
-| `js/main.js` | Pointer Lock, hotbar, chunk scheduling, game loop |
+| `js/storage.js` | Versioned `localStorage` persistence, snapshot sanitization, game state machine |
+| `js/main.js` | Pointer Lock, hotbar, chunk scheduling, auto-save/reset/seed UI, game loop |

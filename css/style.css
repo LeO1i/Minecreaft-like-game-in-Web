@@ -87,11 +87,32 @@ body { margin: 0; overflow: hidden; }
   box-shadow: 0 6px #0c1d17, 0 20px 54px #091d19a0;
 }
 h1 {
-  margin: 0 0 22px;
+  margin: 0 0 14px;
   font: 900 clamp(2.1rem, 9vw, 3.25rem)/1 ui-monospace, monospace;
   letter-spacing: -.09em;
 }
 h1 span { color: var(--leaf); }
+.state-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  background: #11241d;
+  color: #c5d5c1;
+  font: .74rem ui-monospace, monospace;
+}
+.pill {
+  padding: 1px 6px;
+  border: 1px solid #8ea86d;
+  background: #243e2d;
+  color: var(--leaf);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+#state-saved { margin-left: auto; color: #b8cfb5; }
 #play {
   width: 100%;
   padding: 11px;
@@ -104,6 +125,49 @@ h1 span { color: var(--leaf); }
 }
 #play:hover { background: #ddf3aa; }
 #play:disabled { opacity: .55; cursor: default; }
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 12px;
+}
+.secondary {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: #20392e;
+  color: #ecf3de;
+  font: 700 .78rem ui-monospace, monospace;
+  cursor: pointer;
+}
+.secondary:hover { background: #29493b; border-color: #8ea86d; }
+.secondary:disabled { opacity: .5; cursor: default; }
+.secondary.danger { border-color: #8c5a5a; color: #ffd4cc; }
+.secondary.danger:hover { background: #4a2626; border-color: #d6857a; }
+.seed-form {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.seed-form label {
+  display: block;
+  margin-bottom: 6px;
+  color: #c5d5c1;
+  font: .74rem ui-monospace, monospace;
+}
+.seed-row {
+  display: flex;
+  gap: 6px;
+}
+#seed-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  background: #10221c;
+  color: #ecf3de;
+  font: .8rem ui-monospace, monospace;
+}
+#seed-input:focus-visible { outline: 2px solid var(--leaf); outline-offset: 1px; }
 button:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 #status { margin: 15px 0 0; color: #ffd7a8; font-size: .85rem; }
 .controls {

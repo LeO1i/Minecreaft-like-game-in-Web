@@ -11,6 +11,7 @@
   <script defer src="js/world.js"></script>
   <script defer src="js/renderer.js"></script>
   <script defer src="js/physics.js"></script>
+  <script defer src="js/storage.js"></script>
   <script defer src="js/main.js"></script>
 </head>
 <body>
@@ -24,7 +25,23 @@
     <section id="overlay" class="overlay" aria-labelledby="menu-title">
       <div class="menu">
         <h1 id="menu-title">Voxel<span>Craft</span></h1>
+        <div class="state-bar" aria-label="World state">
+          <span id="state-phase" class="pill">Menu</span>
+          <span id="state-edits">0 edits</span>
+          <span id="state-saved">Not saved</span>
+        </div>
         <button id="play" type="button">Click to play</button>
+        <div class="actions">
+          <button id="save-world" class="secondary" type="button">Save now</button>
+          <button id="reset-world" class="secondary danger" type="button">Reset world</button>
+        </div>
+        <form id="seed-form" class="seed-form">
+          <label for="seed-input">World seed</label>
+          <div class="seed-row">
+            <input id="seed-input" type="text" maxlength="48" autocomplete="off" spellcheck="false">
+            <button id="load-seed" class="secondary" type="submit">Load</button>
+          </div>
+        </form>
         <p id="status" role="status" hidden></p>
         <dl class="controls">
           <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>

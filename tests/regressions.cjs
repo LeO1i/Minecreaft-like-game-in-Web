@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 global.window = global;
-for (const module of ['math', 'world', 'renderer', 'physics']) require('../js/' + module + '.js');
+for (const module of ['math', 'world', 'renderer', 'physics', 'storage']) require('../js/' + module + '.js');
 const V = window.VoxelCraft;
 
 test('negative grid coordinates, camera matrices and frustum culling', () => {
@@ -193,4 +193,162 @@ test('raycast reach and normals, floor and wall collisions, and jumping', () => 
   assert(!V.overlapsBlock(player.position, -2, 1, 0));
   player.update(board, new Set(['Space']), 1 / 60);
   assert(player.position[1] > 1.05);
+});
+
+test('world edit serialization, storage round-trip, sanitization and game state transitions', () => {
+  const store = new Map();
+  const mockBackend = {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: key => store.delete(key)
+  };
+  const storage = new V.GameStorage(mockBackend);
+  assert(storage.isAvailable());
+
+  const world = new V.World('save-test');
+  world.load(0, 0);
+  world.load(-1, 0);
+  assert(world.setBlock(0, 35, 0, 3));
+  assert(world.setBlock(-1, 36, 0, 4));
+  assert.equal(world.editCount(), 2);
+
+  const player = new V.Player([2.5, 30.001, -1.5]);
+  player.yaw = 1.25;
+  player.pitch = -0.3;
+
+  const state = new V.GameState({ seed: 'save-test', selected: 4 });
+  const events = [];
+  state.subscribe(current => events.push([current.phase, current.dirty]));
+  assert.equal(state.phase, V.PHASES.MENU);
+  state.setPhase(V.PHASES.PLAYING);
+  assert.equal(state.played, true);
+  state.tick(2.5);
+  state.setSelected(6);
+  assert.equal(state.dirty, true);
+
+  const saved = storage.save(state.snapshot(world, player));
+  assert.equal(saved.ok, true);
+  state.markSaved(saved.savedAt);
+  assert.equal(state.dirty, false);
+  assert.equal(storage.getLastSeed(), 'save-test');
+  assert(events.length >= 3);
+
+  const loaded = storage.load('save-test');
+  assert(loaded);
+  assert.equal(loaded.seed, 'save-test');
+  assert.equal(loaded.selected, 6);
+  assert.deepEqual(loaded.player, { position: [2.5, 30.001, -1.5], yaw: 1.25, pitch: -0.3 });
+
+  const restoredWorld = new V.World('save-test');
+  const importedCount = restoredWorld.importEdits(loaded.edits);
+  assert.equal(importedCount, 2);
+  restoredWorld.load(0, 0);
+  restoredWorld.load(-1, 0);
+  assert.equal(restoredWorld.getBlock(0, 35, 0), 3);
+  assert.equal(restoredWorld.getBlock(-1, 36, 0), 4);
+
+  // Per-seed isolation
+  assert.equal(storage.load('other-seed'), null);
+
+  // Sanitization rejects corrupt JSON and invalid entries
+  mockBackend.setItem('voxelcraft.world.v1:corrupt', '{not-json');
+  assert.equal(storage.load('corrupt'), null);
+  mockBackend.setItem('voxelcraft.world.v1:partial', JSON.stringify({
+    version: V.STORAGE_VERSION,
+    seed: 'partial',
+    selected: 99,
+    player: { position: [NaN, 10, 0], yaw: 0, pitch: 0 },
+    edits: {
+      'bad-key': [[0, 1]],
+      '0,0': [[-1, 1], [10, 999], [16, 2]]
+    }
+  }));
+  const sanitized = storage.load('partial');
+  assert(sanitized);
+  assert.equal(sanitized.selected, 1);
+  assert.equal(sanitized.player, null);
+  assert.deepEqual(sanitized.edits, { '0,0': [[16, 2]] });
+
+  // Reset & clear
+  restoredWorld.resetEdits();
+  assert.equal(restoredWorld.editCount(), 0);
+  assert.equal(storage.clear('save-test'), true);
+  assert.equal(storage.load('save-test'), null);
+
+  // Graceful quota & unavailable handling
+  const quotaStorage = new V.GameStorage({
+    getItem: () => null,
+    setItem: () => { const err = new Error('full'); err.name = 'QuotaExceededError'; throw err; },
+    removeItem: () => {}
+  });
+  assert.equal(quotaStorage.save(state.snapshot(world, player)).reason, 'quota');
+  const offlineStorage = new V.GameStorage(null);
+  assert.equal(offlineStorage.isAvailable(), false);
+  assert.equal(offlineStorage.save(state.snapshot(world, player)).reason, 'unavailable');
+});
+
+test('huge saved positions are dropped while preserving other world progress', () => {
+  const snapshot = {
+    version: V.STORAGE_VERSION,
+    seed: 'coordinates',
+    selected: 3,
+    player: { yaw: 0, pitch: 0 }
+  };
+  const storage = new V.GameStorage({ getItem: () => JSON.stringify(snapshot) });
+  for (const position of [[1e20, 55, 0], [0, 55, -1e20]]) {
+    snapshot.player.position = position;
+    const loaded = storage.load('coordinates');
+    assert.equal(loaded.player, null);
+    assert.equal(loaded.selected, 3);
+  }
+  snapshot.player.position = [1e6, 55, -1e6];
+  assert.deepEqual(storage.load('coordinates').player.position, snapshot.player.position);
+});
+
+test('storage rejects a snapshot filed under a different seed', () => {
+  const snapshot = { version: V.STORAGE_VERSION, seed: 'B' };
+  const storage = new V.GameStorage({
+    getItem: key => key === 'voxelcraft.world.v1:A' ? JSON.stringify(snapshot) : null
+  });
+  assert.equal(storage.load('A'), null);
+  snapshot.seed = ' A ';
+  assert.equal(storage.load('A').seed, 'A');
+  delete snapshot.seed;
+  assert.equal(storage.load('A').seed, 'A');
+});
+
+test('importing edits refreshes loaded terrain and invalidates neighboring meshes', () => {
+  const world = new V.World('import-test');
+  const center = world.load(0, 0);
+  const neighbors = [[-1, 0], [1, 0], [0, -1], [0, 1]].map(([x, z]) => world.load(x, z));
+  const distant = world.load(2, 2);
+  const original = center.data.slice();
+  const mesh = {};
+  center.mesh = mesh;
+  assert(world.setBlock(0, 47, 0, 3));
+
+  const replacementIndex = 47 * V.CHUNK_SIZE * V.CHUNK_SIZE + 1;
+  assert.equal(world.importEdits({ '0,0': [[replacementIndex, 4]] }), 1);
+  assert.equal(world.getBlock(0, 47, 0), V.AIR);
+  assert.equal(world.getBlock(1, 47, 0), 4);
+  for (const chunk of world.chunks.values()) chunk.dirty = false;
+
+  assert.equal(world.importEdits({}), 0);
+  assert.equal(world.editCount(), 0);
+  assert.equal(world.chunkAt(0, 0), center);
+  assert.deepEqual(center.data, original);
+  assert.equal(center.mesh, mesh);
+  assert(center.dirty);
+  assert(neighbors.every(chunk => chunk.dirty));
+  assert.equal(distant.dirty, false);
+});
+
+test('storage clear reports when the backend cannot remove a saved world', () => {
+  const raw = JSON.stringify({ version: V.STORAGE_VERSION, seed: 'saved' });
+  const storage = new V.GameStorage({
+    getItem: () => raw,
+    removeItem: () => { throw new Error('Read-only storage'); }
+  });
+  assert.equal(storage.clear('saved'), false);
+  assert.equal(storage.load('saved').seed, 'saved');
 });

@@ -45,7 +45,8 @@
 
   class World {
     constructor(seed) {
-      this.seed = hashSeed(String(seed));
+      this.seedText = String(seed);
+      this.seed = hashSeed(this.seedText);
       this.chunks = new Map();
       this.edits = new Map();
     }
@@ -74,6 +75,13 @@
     load(cx, cz) {
       const existing = this.chunkAt(cx, cz);
       if (existing) return existing;
+      const chunk = { cx, cz, data: this.generateChunkData(cx, cz), dirty: true, mesh: null };
+      this.chunks.set(key(cx, cz), chunk);
+      this.dirtyNeighbors(cx, cz);
+      return chunk;
+    }
+
+    generateChunkData(cx, cz) {
       const data = new Uint8Array(SIZE * HEIGHT * SIZE);
       const startX = cx * SIZE, startZ = cz * SIZE;
       for (let z = 0; z < SIZE; z++) {
@@ -120,10 +128,7 @@
         for (let ty = y + 1; ty <= crown; ty++) writeTreeBlock(x, ty, z, WOOD);
       }
       for (const [i, block] of this.edits.get(key(cx, cz)) || []) data[i] = block;
-      const chunk = { cx, cz, data, dirty: true, mesh: null };
-      this.chunks.set(key(cx, cz), chunk);
-      this.dirtyNeighbors(cx, cz);
-      return chunk;
+      return data;
     }
 
     unload(cx, cz) {
@@ -162,6 +167,56 @@
       // Keep the player inside generated terrain while streaming catches up.
       if (!this.chunkAt(chunkCoord(x), chunkCoord(z))) return true;
       return blocks[this.getBlock(x, y, z)].solid;
+    }
+
+    exportEdits() {
+      const result = {};
+      for (const [chunkKey, chunkEdits] of this.edits.entries()) {
+        if (!chunkEdits.size) continue;
+        result[chunkKey] = Array.from(chunkEdits.entries());
+      }
+      return result;
+    }
+
+    importEdits(serialized) {
+      const affected = new Set(this.edits.keys());
+      this.edits.clear();
+      const maxIndex = SIZE * HEIGHT * SIZE;
+      let count = 0;
+      const entries = serialized && typeof serialized === 'object' ? Object.entries(serialized) : [];
+      for (const [chunkKey, pairs] of entries) {
+        if (!/^-?\d+,-?\d+$/.test(chunkKey) || !Array.isArray(pairs)) continue;
+        const chunkEdits = new Map();
+        for (const pair of pairs) {
+          if (!Array.isArray(pair) || pair.length !== 2) continue;
+          const [i, block] = pair;
+          if (!Number.isInteger(i) || i < 0 || i >= maxIndex || !blocks[block]) continue;
+          chunkEdits.set(i, block);
+          count++;
+        }
+        if (!chunkEdits.size) continue;
+        this.edits.set(chunkKey, chunkEdits);
+        affected.add(chunkKey);
+      }
+      for (const chunkKey of affected) {
+        const chunk = this.chunks.get(chunkKey);
+        if (!chunk) continue;
+        chunk.data = this.generateChunkData(chunk.cx, chunk.cz);
+        chunk.dirty = true;
+        this.dirtyNeighbors(chunk.cx, chunk.cz);
+      }
+      return count;
+    }
+
+    editCount() {
+      let total = 0;
+      for (const chunkEdits of this.edits.values()) total += chunkEdits.size;
+      return total;
+    }
+
+    resetEdits() {
+      this.edits.clear();
+      this.chunks.clear();
     }
 
     spawn() {
