@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>VoxelCraft</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/style.css">
+  <script defer src="js/math.js"></script>
+  <script defer src="js/world.js"></script>
+  <script defer src="js/renderer.js"></script>
+  <script defer src="js/physics.js"></script>
+  <script defer src="js/main.js"></script>
+</head>
+<body>
+  <main id="game" aria-label="VoxelCraft sandbox">
+    <canvas id="game-canvas" aria-label="First-person voxel world"></canvas>
+    <div id="crosshair" aria-hidden="true" hidden></div>
+    <section class="hud" aria-label="Block hotbar">
+      <p id="selected-block" class="block-label" aria-live="polite"></p>
+      <div id="hotbar" class="hotbar"></div>
+    </section>
+    <section id="overlay" class="overlay" aria-labelledby="menu-title">
+      <div class="menu">
+        <h1 id="menu-title">Voxel<span>Craft</span></h1>
+        <button id="play" type="button">Click to play</button>
+        <p id="status" role="status" hidden></p>
+        <dl class="controls">
+          <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
+          <div><dt><kbd>Space</kbd></dt><dd>Jump / swim up</dd></div>
+          <div><dt>Left click</dt><dd>Break block</dd></div>
+          <div><dt>Right click</dt><dd>Place block</dd></div>
+          <div><dt><kbd>1</kbd>–<kbd>7</kbd> / Scroll</dt><dd>Select block</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
+        </dl>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
