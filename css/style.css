@@ -139,6 +139,10 @@ h1 span { color: var(--leaf); }
 #grid {grid-template-columns:repeat(var(--cols),min(10vw,50px))}
 #picker .slot {cursor:pointer;width:100%;height:auto;aspect-ratio:1}
 #picker .slot:hover {border-color:white}
+#picker .slot[draggable="true"] {cursor:grab}
+#picker .slot > * {pointer-events:none}
+#picker .slot[data-dragging="true"] {opacity:.5;border-style:dashed}
+#picker .slot[data-drop-target="true"] {border-color:var(--leaf);box-shadow:0 0 8px #c8e58888}
 #output {width:min(11vw,54px)}
 #output .slot {background:#405535;border-color:var(--leaf)}
 #picker aside {flex:1 1 190px}
@@ -148,6 +152,10 @@ h1 span { color: var(--leaf); }
 .slot meter {position:absolute;bottom:1px;width:80%;height:8px}
 #weather-status {position:absolute;top:16px;right:16px;text-transform:capitalize}
 #air {position:absolute;bottom:100%;right:0}
+#armor {position:absolute;bottom:100%;left:0;font: min(3.5vw,17px) sans-serif;white-space:nowrap;background:linear-gradient(to right,#e0f4ff var(--defense),#536471 var(--defense));background-clip:text;color:transparent}
+.armor-slots {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+#picker .armor-slots .slot {height:46px;aspect-ratio:auto;font-size:clamp(9px,2.4vw,13px);padding:0}
+#picker .drag-cursor {position:fixed;pointer-events:none;z-index:50;left:50%;top:50%;transform:translate(-50%,-50%);width:42px;height:42px;border:none;background:none;box-shadow:none;filter:drop-shadow(2px 3px 2px #0009)}
 #hunger {font-size:min(3.6vw,17px);align-self:center;white-space:nowrap}
 #hunger i {font-style:normal}
 #crosshair progress,#hit {position:absolute;left:50%;transform:translateX(-50%);width:82px;height:6px;top:26px;accent-color:var(--leaf)}

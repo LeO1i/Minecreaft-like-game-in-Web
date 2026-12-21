@@ -21,14 +21,22 @@
   shaped([[p, p], [p, p]], I.CRAFTING_TABLE);
   shaped([[c, c, c], [c, null, c], [c, c, c]], I.FURNACE);
   shaped([[I.SAND, I.SAND], [I.SAND, I.SAND]], I.GLASS);
-  for (const [tier, m] of [['WOOD', p], ['STONE', c], ['IRON', I.IRON_INGOT], ['DIAMOND', I.DIAMOND]]) {
+  for (const [tier, m] of [['WOOD', p], ['STONE', c], ['IRON', I.IRON_INGOT], ['DIAMOND', I.DIAMOND], ['GOLD',I.GOLD_INGOT]]) {
     shaped([[m, m, m], [null, s, null], [null, s, null]], I[`${tier}_PICKAXE`]);
     shaped([[m, m], [m, s], [null, s]], I[`${tier}_AXE`]);
     shaped([[m], [s], [s]], I[`${tier}_SHOVEL`]);
     shaped([[m], [m], [s]], I[`${tier}_SWORD`]);
   }
 
+  for (const [tier,m] of [['COPPER',I.COPPER_INGOT],['IRON',I.IRON_INGOT],['GOLD',I.GOLD_INGOT],['DIAMOND',I.DIAMOND]]) {
+    shaped([[m,m,m],[m,null,m]],I[`${tier}_HELMET`]);
+    shaped([[m,null,m],[m,m,m],[m,m,m]],I[`${tier}_CHESTPLATE`]);
+    shaped([[m,m,m],[m,null,m],[m,null,m]],I[`${tier}_LEGGINGS`]);
+    shaped([[m,null,m],[m,null,m]],I[`${tier}_BOOTS`]);
+  }
+
   const SMELTING_RECIPES = {
+    [I.COPPER_ORE]: I.COPPER_INGOT,
     [I.IRON_ORE]: I.IRON_INGOT, [I.GOLD_ORE]: I.GOLD_INGOT,
     [I.SAND]: I.GLASS, [I.COBBLESTONE]: I.STONE, [I.WOOD]: I.COAL,
     [I.RAW_BEEF]: I.COOKED_BEEF, [I.RAW_PORKCHOP]: I.COOKED_PORKCHOP,

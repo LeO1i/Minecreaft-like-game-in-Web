@@ -407,7 +407,7 @@ test('real SQLite serializes writes, migrates legacy data and isolates seeds',as
 });
 
 test('23 buildable blocks, ore depths, bedrock, snow and lava pools',()=>{
-  assert.equal(V.blocks.length,24);
+  assert.equal(V.blocks.length,28);
   const w=new V.World('mining'), seen=new Set();
   for (let cx=-5;cx<6;cx++) for (let cz=-3;cz<4;cz++) {
     w.load(cx,cz).data.forEach((id,i)=>{

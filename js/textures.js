@@ -33,7 +33,9 @@
   });
 
   // Inventory icons can be requested before world.js registers the block faces.
-  const blockTops = [undefined, 0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 26];
+  const blockTops = [undefined, 0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 26,29,30,31,32];
+  for (let i=0;i<4;i++) ITEM_TILE_BY_ID[109+i]=98+i;
+  for (let i=0;i<20;i++) ITEM_TILE_BY_ID[156+i]=102+i;
   function getTileForItem(id) {
     return ITEM_TILE_BY_ID[id] ?? game.blocks?.[id]?.top ?? blockTops[id];
   }

@@ -34,10 +34,11 @@
     <div id="flash"></div>
     <section class="hud" aria-label="Block hotbar">
       <p id="selected-block" class="block-label" aria-live="polite"></p>
-      <div class="vitals"><span id="hearts"></span><span id="air"></span><span id="hunger"></span></div>
+      <div class="vitals"><span id="armor" hidden></span><span id="hearts"></span><span id="air"></span><span id="hunger"></span></div>
       <div id="hotbar" class="hotbar"></div>
     </section>
     <section id="picker" class="overlay" hidden>
+      <div id="drag-cursor" class="drag-cursor" hidden></div>
       <div class="menu">
         <header><h2 id="station"></h2><button class="secondary" id="close-picker">Close (E)</button></header>
         <p id="instructions"></p>
@@ -46,6 +47,7 @@
           <aside><strong id="recipe-title"></strong><div id="choices"></div></aside>
         </div>
         <p id="craft-note" role="status"></p>
+        <h3>Armor</h3><div id="armor-slots" class="armor-slots"></div>
         <h3>Backpack</h3><div class="pack" id="backpack"></div>
         <h3>Hotbar</h3><div class="pack" id="belt"></div>
       </div>

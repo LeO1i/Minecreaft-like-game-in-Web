@@ -8,7 +8,7 @@
     ITEM_DEFS[id] = { id, name, key, maxStack: 64, isBlock: false, tile: null, ...properties };
   }
 
-  for (let id = 1; id <= 23; id++) {
+  for (let id = 1; id < game.blocks.length; id++) {
     const block = game.blocks[id];
     const name = block?.name ?? (id === 22 ? 'Crafting Table' : 'Furnace');
     define(id, name.toUpperCase().replaceAll(' ', '_'), { name, isBlock: true, tile: block?.side ?? null });
@@ -19,6 +19,7 @@
   ITEM_DEFS[ITEMS.PLANKS].fuelTime = 15;
   ITEM_DEFS[ITEMS.WOOD].fuelTime = 15;
   ITEM_DEFS[ITEMS.STICK].fuelTime = 5;
+  ['COPPER_INGOT','LAPIS_LAZULI','REDSTONE','EMERALD'].forEach((key,i)=>define(109+i,key));
 
   const foods = [
     ['APPLE', 4, 2.4], ['RAW_BEEF', 3, 1.8], ['COOKED_BEEF', 8, 12.8],
@@ -38,8 +39,23 @@
     });
   });
 
-  function mining(id, hardness, tool = null, minTier = 0, dropId = id) {
-    BLOCK_MINING[id] = { hardness, tool, minTier, dropId, dropCount: dropId === null ? 0 : 1 };
+  categories.forEach(([category,damage],i)=>define(156+i,`GOLD_${category.toUpperCase()}`,{
+    maxStack:1, tool:{category,damage,tier:1,speed:12,durability:32}
+  }));
+  const ARMOR_SLOTS=['helmet','chestplate','leggings','boots'];
+  [
+    ['copper',[2,5,4,1],[110,160,150,130]],
+    ['iron',[2,6,5,2],[165,240,225,195]],
+    ['gold',[2,5,3,1],[77,112,105,91]],
+    ['diamond',[3,8,6,3],[363,528,495,429]]
+  ].forEach(([material,defense,durability],tier)=>{
+    ARMOR_SLOTS.forEach((slot,i)=>define(160+tier*4+i,`${material}_${slot}`.toUpperCase(),{
+      maxStack:1, armor:{slot,material,defense:defense[i],durability:durability[i]}
+    }));
+  });
+
+  function mining(id, hardness, tool = null, minTier = 0, dropId = id, dropCount = 1) {
+    BLOCK_MINING[id] = { hardness, tool, minTier, dropId, dropCount: dropId === null ? 0 : dropCount };
   }
   const I = ITEMS;
   mining(I.GRASS, 0.6, 'shovel', 0, I.DIRT);
@@ -55,15 +71,64 @@
   mining(I.IRON_ORE, 3, 'pickaxe', 2);
   mining(I.GOLD_ORE, 3, 'pickaxe', 3);
   mining(I.DIAMOND_ORE, 3, 'pickaxe', 3, I.DIAMOND);
+  mining(I.COPPER_ORE,3,'pickaxe',2);
+  mining(I.LAPIS_ORE,3,'pickaxe',2,I.LAPIS_LAZULI,3);
+  mining(I.REDSTONE_ORE,3,'pickaxe',3,I.REDSTONE,4);
+  mining(I.EMERALD_ORE,3,'pickaxe',3,I.EMERALD);
   mining(I.OBSIDIAN, 12, 'pickaxe', 4);
   for (const id of [I.WATER, I.LAVA, I.BEDROCK]) mining(id, Infinity, null, 0, null);
 
   const getItemDef = id => ITEM_DEFS[id];
   function createStack(id, count = 1, durability) {
     const stack = { id, count };
-    const tool = getItemDef(id)?.tool;
-    if (tool) stack.durability = durability ?? tool.durability;
+    const def=getItemDef(id), equipment=def?.tool ?? def?.armor;
+    if (equipment) stack.durability = durability ?? equipment.durability;
     return stack;
+  }
+
+  function equipped(stack,i) {
+    const armor=getItemDef(stack?.id)?.armor;
+    return armor && armor.slot===ARMOR_SLOTS[i] && stack.count===1 && stack.durability>0 ? armor : null;
+  }
+  function getArmorDefense(slots=[]) {
+    return Math.min(20,slots.reduce((sum,s,i)=>sum+(equipped(s,i)?.defense??0),0));
+  }
+  function damageArmor(stack,amount=1) {
+    const armor=getItemDef(stack?.id)?.armor;
+    if (!armor) return stack;
+    const durability=(stack.durability??armor.durability)-Math.max(0,amount);
+    return durability>0 ? {...stack,durability} : null;
+  }
+  function applyArmorDamage(slots,rawDamage,cause='') {
+    if (rawDamage<=0 || cause==='Drowned' || cause==='Starved to death') return {damage:rawDamage,broken:0};
+    const defense=getArmorDefense(slots), wear=Math.max(1,Math.floor(rawDamage/4));
+    let broken=0;
+    slots.forEach((stack,i)=>{
+      if (!equipped(stack,i)) return;
+      slots[i]=damageArmor(stack,wear);
+      if (!slots[i]) broken++;
+    });
+    return {damage:rawDamage*(25-defense)/25,broken};
+  }
+
+  function splitStackHalf(stack) {
+    if (!stack) return {taken:null,remaining:null};
+    const count=Math.ceil(stack.count/2);
+    return {taken:{...stack,count},remaining:stack.count>1 ? {...stack,count:stack.count-count} : null};
+  }
+  function compatible(a,b) {
+    return a.id===b.id && getItemDef(a.id).maxStack>1 && a.durability==null && b.durability==null;
+  }
+  function placeOneFromCursor(cursor,target) {
+    if (!cursor || (target && (!compatible(cursor,target) || target.count>=getItemDef(target.id).maxStack)))
+      return {cursor,target,placed:false};
+    return {cursor:cursor.count===1 ? null : {...cursor,count:cursor.count-1},
+      target:{...cursor,count:(target?.count??0)+1},placed:true};
+  }
+  function swapOrMergeCursor(cursor,target) {
+    if (!cursor || !target || !compatible(cursor,target)) return {cursor:target,target:cursor,changed:!!(cursor||target)};
+    const n=Math.min(cursor.count,getItemDef(cursor.id).maxStack-target.count);
+    return {cursor:n===cursor.count ? null : {...cursor,count:cursor.count-n},target:{...target,count:target.count+n},changed:n>0};
   }
 
   function activeTool(stack) {
@@ -120,6 +185,36 @@
     return remaining;
   }
 
+  // Reservations refer to slots, so update them in the same operation as the stacks.
+  function moveInventorySlot(inventory, fromIndex, toIndex, grid = null) {
+    const result = { moved: false, merged: false, swapped: false, grid };
+    const valid = i => Number.isInteger(i) && i >= 0 && i < inventory.length;
+    if (!valid(fromIndex) || !valid(toIndex) || fromIndex === toIndex || !inventory[fromIndex]) return result;
+    const source = inventory[fromIndex], dest = inventory[toIndex];
+    const limit = getItemDef(source.id)?.maxStack;
+    if (dest?.id === source.id && limit > 1 && source.durability == null && dest.durability == null) {
+      const amount = Math.min(source.count, limit - dest.count);
+      if (amount <= 0) return result;
+      dest.count += amount;
+      source.count -= amount;
+      if (!source.count) inventory[fromIndex] = null;
+      result.merged = true;
+    } else {
+      inventory[toIndex] = source;
+      inventory[fromIndex] = dest ?? null;
+      result.swapped = Boolean(dest);
+    }
+    let reserved = 0;
+    grid?.forEach((slot, cell) => {
+      if (slot === fromIndex) {
+        if (!result.merged || !source.count) grid[cell] = toIndex;
+        else if (++reserved > source.count) grid[cell] = null;
+      } else if (result.swapped && slot === toIndex) grid[cell] = fromIndex;
+    });
+    result.moved = true;
+    return result;
+  }
+
   function consumeFromSlots(slots, slotIndex, count = 1) {
     const slot = slots[slotIndex];
     if (!slot || count <= 0) return 0;
@@ -130,5 +225,6 @@
   }
 
   Object.assign(game, { ITEMS, ITEM_DEFS, BLOCK_MINING, getItemDef, createStack, canHarvest,
-    getMiningTime, getBlockDrop, damageTool, addItemToSlots, consumeFromSlots });
+    ARMOR_SLOTS,getArmorDefense,damageArmor,applyArmorDamage,splitStackHalf,placeOneFromCursor,swapOrMergeCursor,
+    getMiningTime, getBlockDrop, damageTool, addItemToSlots, consumeFromSlots, moveInventorySlot });
 })();
