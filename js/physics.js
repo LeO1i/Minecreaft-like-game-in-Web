@@ -101,7 +101,10 @@
       this.accumulator = 0;
       this.hp=this.maxHp=20;
       this.air=this.maxAir=10;
-      this.flash=this.fallDistance=this.lavaTime=this.drownTime=this.regen=0;
+      this.flash=this.fallDistance=this.lavaTime=this.drownTime=this.healDelay=0;
+      this.hunger=game.Hunger?.createState() ?? {hunger:20,saturation:5,exhaustion:0,regenTimer:0,starveTimer:0};
+      this.attackCooldown=this.swingTimer=this.vx=this.vz=0;
+      this.sprinting=false;
       this.cause='';
     }
 
@@ -111,11 +114,22 @@
       if (!this.hp || amount<=0) return;
       this.hp=Math.max(0,this.hp-amount);
       this.flash=.22;
-      this.regen=0;
+      this.healDelay=1;
+      this.hunger.regenTimer=0;
       if (!this.hp) this.cause=cause;
     }
 
-    vitals(world,fall) {
+    eat(foodSpec) { return game.Hunger.eat(this.hunger,foodSpec); }
+
+    applyKnockback(kx,ky,kz) {
+      if (![kx,ky,kz].every(Number.isFinite)) return;
+      this.vx=game.clamp(kx,-20,20);
+      this.vz=game.clamp(kz,-20,20);
+      this.verticalSpeed=game.clamp(ky,-20,20);
+      this.grounded=false;
+    }
+
+    vitals(world,fall,moving,jumped) {
       const [min,max]=bounds(this.position);
       let wet=false, hot=false;
       for (let x=Math.floor(min[0]);x<max[0];x++) for (let z=Math.floor(min[2]);z<max[2];z++) {
@@ -144,8 +158,15 @@
         this.hurt(2,'Drowned');
         this.drownTime=0;
       }
-      this.regen=!hot && !drowning && this.hp>0 && this.hp<20 ? this.regen+STEP : 0;
-      if (this.regen>=4-1e-9) { this.hp++; this.regen=0; }
+      this.healDelay=Math.max(0,this.healDelay-STEP);
+      if (game.Hunger) {
+        const {heal,damage,cause}=game.Hunger.tick(this.hunger,{
+          dt:STEP,hp:this.hp,maxHp:hot || drowning || this.healDelay ? this.hp : this.maxHp,
+          sprinting:this.sprinting,moving,jumped,swimming:wet
+        });
+        this.hp+=heal;
+        this.hurt(damage,cause);
+      }
     }
 
     eye() {
@@ -170,10 +191,15 @@
       const strafe = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
       const [x, y, z] = this.position;
       const swimming = liquidAt(world,[x,y+.05,z]);
-      const speed = (swimming===LAVA ? 1.15 : swimming ? 2.15 : 4.8) * STEP / Math.max(1, Math.hypot(forward, strafe));
+      const moving=!!(forward || strafe), jumped=!swimming && this.grounded && keys.has('Space');
+      this.sprinting=!!(!swimming && moving && keys.has('ShiftLeft') && game.Hunger?.canSprint(this.hunger));
+      this.attackCooldown=Math.max(0,this.attackCooldown-STEP);
+      this.swingTimer=Math.max(0,this.swingTimer-STEP);
+      const speed = (swimming===LAVA ? 1.15 : swimming ? 2.15 : this.sprinting ? 6.8 : 4.8) * STEP / Math.max(1, Math.hypot(forward, strafe));
       const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
-      moveAxis(world, this.position, 0, (sin * forward + cos * strafe) * speed);
-      moveAxis(world, this.position, 2, (-cos * forward + sin * strafe) * speed);
+      moveAxis(world, this.position, 0, (sin * forward + cos * strafe) * speed+this.vx*STEP);
+      moveAxis(world, this.position, 2, (-cos * forward + sin * strafe) * speed+this.vz*STEP);
+      this.vx*=.94; this.vz*=.94;
 
       if (swimming && world.getFluidLevel) {
         const cell=[x,y+.05,z].map(Math.floor), level=world.getFluidLevel(...cell);
@@ -187,7 +213,7 @@
         this.verticalSpeed+=( (keys.has('Space')?2:-.8)-this.verticalSpeed)*.18;
       } else if (swimming) {
         this.verticalSpeed = keys.has('Space') ? 4.75 : Math.max(-1.7, this.verticalSpeed - 7 * STEP);
-      } else if (this.grounded && keys.has('Space')) {
+      } else if (jumped) {
         this.verticalSpeed = 7.6;
       } else {
         this.verticalSpeed = Math.max(-32, this.verticalSpeed - 23 * STEP);
@@ -195,7 +221,7 @@
       const blocked = moveAxis(world, this.position, 1, this.verticalSpeed * STEP);
       this.grounded = blocked && this.verticalSpeed < 0;
       if (blocked) this.verticalSpeed = 0;
-      this.vitals(world,y-this.position[1]);
+      this.vitals(world,y-this.position[1],moving,jumped);
     }
   }
 

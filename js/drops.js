@@ -42,6 +42,8 @@
 
     move(d, dt, playerPos) {
       const world = this.world;
+      // Unloaded chunks act as solid walls for players, not floors for resting loot.
+      if (world.chunkAt && !world.chunkAt(game.chunkCoord(d.x),game.chunkCoord(d.z))) return;
       const water = world.getBlock(Math.floor(d.x), Math.floor(d.y), Math.floor(d.z)) === game.WATER;
       if (water) d.vy += (1.2 - d.vy) * (1 - Math.exp(-6 * dt));
       else d.vy = Math.max(-30, d.vy - GRAVITY * dt);

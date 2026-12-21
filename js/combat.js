@@ -8,7 +8,7 @@
     if (!tool) {
       return { damage: BASE_HAND_DAMAGE, cooldown: 0.4, knockback: BASE_KNOCKBACK, isTool: false };
     }
-    const kind = tool.type ?? tool.kind ?? tool;
+    const kind = tool.category ?? tool.type ?? tool.kind ?? tool;
     const sword = kind === 'sword', axe = kind === 'axe';
     return {
       damage: tool.damage ?? tool.attackDamage ?? (sword ? 6 : axe ? 7 : BASE_HAND_DAMAGE),

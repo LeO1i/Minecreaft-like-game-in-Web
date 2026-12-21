@@ -47,7 +47,7 @@ test('browser loading retries missing images, preserves failed slots and crops b
   class Image {
     set src(url) {
       requests.push([url, this.crossOrigin]);
-      if (url.endsWith('/coal.png') || url === 'assets/textures/item/apple.png') this.onerror();
+      if (url.endsWith('/coal.png') || url === '/backup/item/apple.png') this.onerror();
       else this.onload();
     }
   }
@@ -66,7 +66,7 @@ test('browser loading retries missing images, preserves failed slots and crops b
   assert.ok(requests.every(([, mode]) => mode === 'anonymous'));
   assert.equal(requests.length, 66);
   assert.deepEqual(requests.map(([url]) => url).filter(url => url.endsWith('/apple.png')),
-    ['assets/textures/item/apple.png', '/backup/item/apple.png']);
+    ['/backup/item/apple.png', 'assets/textures/item/apple.png']);
   assert.deepEqual(crops, Array(2).fill([0, 0, 16, 16, 0, 0, 16, 16]));
   assert.equal(draws.filter(([x, y]) => x === 16 && y === 0).length, 2);
   assert.ok(!draws.some(([x, y]) => x === 16 && y === 64));

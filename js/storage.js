@@ -62,6 +62,15 @@
     return clean;
   }
 
+  function cleanStack(stack) {
+    if (!Number.isInteger(stack?.id) || !Number.isInteger(stack.count) || stack.count<1) return null;
+    const def=game.getItemDef(stack.id);
+    if (!def) return null;
+    const wear=stack.durability;
+    if (def.tool && wear!=null && (!Number.isInteger(wear) || wear<1 || wear>def.tool.durability)) return null;
+    return game.createStack(stack.id,Math.min(stack.count,def.maxStack),wear);
+  }
+
   function sanitizeSnapshot(raw, expectedSeed) {
     if (!raw || typeof raw !== 'object' || raw.version !== VERSION) return null;
     const seed = normalizeSeed(raw.seed === undefined ? expectedSeed : raw.seed);
@@ -77,6 +86,7 @@
       if (isValidPlayerPosition(pos)
         && isFiniteNumber(raw.player.yaw) && isFiniteNumber(raw.player.pitch)) {
         player = {
+          ...(raw.player.hunger!=null ? game.Hunger.createState(raw.player) : {}),
           position: [pos[0], pos[1], pos[2]],
           yaw: raw.player.yaw,
           hp: isFiniteNumber(raw.player.hp) ? game.clamp(Math.round(raw.player.hp),0,20) : 20,
@@ -91,9 +101,22 @@
       if (!e || !Number.isSafeInteger(e.id) || e.id<1 || !Object.hasOwn(game.species,e.species)
         || !isValidPlayerPosition([e.x,e.y,e.z]) || !isFiniteNumber(e.yaw) || !isFiniteNumber(e.hp) || e.hp<=0) continue;
       entities.set(e.id,{id:e.id,species:e.species,x:e.x,y:e.y,z:e.z,yaw:e.yaw,hp:Math.min(e.hp,game.species[e.species].hp)});
-      if (entities.size===16) break;
+      if (entities.size===20) break;
+    }
+    const survival={};
+    if (Array.isArray(raw.inventory)) survival.inventory=Array.from({length:36},(_,i)=>cleanStack(raw.inventory[i]));
+    if (raw.weather) survival.weather=new game.WeatherSystem(raw.weather).exportState();
+    if (Array.isArray(raw.drops)) {
+      survival.drops=[];
+      for (const d of raw.drops.slice(0,128)) {
+        if (!d || !isValidPlayerPosition([d.x,d.y,d.z]) || d.age>=300) continue;
+        const stack=cleanStack({id:d.itemId,count:d.count,durability:d.durability});
+        if (stack) survival.drops.push({itemId:stack.id,count:stack.count,durability:stack.durability??null,
+          x:d.x,y:d.y,z:d.z,age:isFiniteNumber(d.age)?Math.max(0,d.age):0});
+      }
     }
     return {
+      ...survival,
       version: VERSION,
       entities:[...entities.values()],
       hotbar:game.DEFAULT_HOTBAR.map((fallback,i)=> {
@@ -334,7 +357,12 @@
       const edits=Object.create(null);
       for (const [,k,i,b,l] of this.rows('SELECT * FROM block_edits WHERE seed=?',seed)) (edits[k]??=[]).push([i,b,l]);
       const entities=this.rows('SELECT * FROM world_entities WHERE seed=?',seed).map(([,id,species,x,y,z,yaw,hp])=>({id,species,x,y,z,yaw,hp}));
-      return sanitizeSnapshot({version:VERSION,seed,savedAt,playSeconds,selected,hotbar,entities,edits,player:{position:[x,y,z],yaw,pitch,hp}},seed);
+      let extra;
+      try { extra=JSON.parse(this.rows('SELECT value FROM meta WHERE key=?','survival:'+seed)[0]?.[0] ?? '{}'); }
+      catch { /* Recover the base world if supplementary data is corrupt. */ }
+      return sanitizeSnapshot({version:VERSION,seed,savedAt,playSeconds,selected,hotbar,entities,edits,
+        inventory:extra?.inventory,weather:extra?.weather,drops:extra?.drops,
+        player:{...extra?.vitals,position:[x,y,z],yaw,pitch,hp}},seed);
     }
     timestamp(seed) {
       return this.rows('SELECT saved_at FROM worlds WHERE seed=?',seed)[0]?.[0]
@@ -359,6 +387,7 @@
     }
 
     replace(seed, s) {
+      this.db.run('DELETE FROM meta WHERE key=?',['survival:'+seed]);
       for (const table of ['worlds','block_edits','world_entities']) this.db.run(`DELETE FROM ${table} WHERE seed=?`,[seed]);
       if (s.deletedAt) {
         this.db.run('INSERT OR REPLACE INTO meta VALUES (?,?)',['deleted:'+seed,String(s.deletedAt)]);
@@ -366,6 +395,9 @@
       }
       this.db.run('DELETE FROM meta WHERE key=?',['deleted:'+seed]);
       const p = s.player;
+      const vitals=p?.hunger!=null ? game.Hunger.createState(p) : undefined;
+      this.db.run('INSERT INTO meta VALUES (?,?)',['survival:'+seed,
+        JSON.stringify({inventory:s.inventory,weather:s.weather,drops:s.drops,vitals})]);
       this.db.run('INSERT INTO worlds VALUES (?,?,?,?,?,?,?,?,?,?,?)',[seed,s.savedAt,s.playSeconds,s.selected,JSON.stringify(s.hotbar),
         ...(p?.position||[null,null,null]),p?.yaw??null,p?.pitch??null,p?.hp??20]);
       const stmt=this.db.prepare('INSERT OR REPLACE INTO block_edits VALUES (?,?,?,?,?)');
@@ -456,7 +488,7 @@
       }
     }
 
-    snapshot(world, player, animals) {
+    snapshot(world, player, animals, weather, drops) {
       return {
         version: VERSION,
         seed: this.seed,
@@ -464,8 +496,12 @@
         playSeconds: Math.round(this.playSeconds * 10) / 10,
         selected: this.selected,
         hotbar:[...this.hotbar],
+        inventory:this.inventory?.map(stack=>stack && {...stack}),
+        weather:weather?.exportState(),
+        drops:drops?.exportDrops(),
         entities:animals?.entities.map(({id,species,x,y,z,yaw,hp})=>({id,species,x,y,z,yaw,hp})) || [],
         player: {
+          ...player.hunger,
           hp:player.hp,
           position: [...player.position],
           yaw: player.yaw,

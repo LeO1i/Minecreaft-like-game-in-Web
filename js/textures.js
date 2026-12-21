@@ -2,7 +2,7 @@
   const game = window.VoxelCraft || (window.VoxelCraft = {});
   const ATLAS_SIZE = 256, TILE_SIZE = 16, ATLAS_COLS = 16;
   const LOCAL_BASE = 'assets/textures/';
-  const CDN_BASE = game.textureCdnBase || '';
+  const CDN_BASE = game.textureCdnBase ?? '';
   const TILE_SOURCES = {}, ITEM_TILE_BY_ID = {};
   const blocks = [
     'grass_block_top', 'grass_block_side', 'dirt', 'stone', 'oak_log', 'oak_log_top',
@@ -49,11 +49,11 @@
   }
 
   async function load(path) {
-    try { return await image(LOCAL_BASE + path); }
-    catch (error) {
-      if (!CDN_BASE) throw error;
-      return image(CDN_BASE + path);
+    if (CDN_BASE) {
+      try { return await image(CDN_BASE + path); }
+      catch { /* Use the bundled tile when the configured pack is unavailable. */ }
     }
+    return image(LOCAL_BASE + path);
   }
 
   async function loadOfficialAtlas(canvas, onUpdate) {
