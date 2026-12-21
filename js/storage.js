@@ -10,6 +10,7 @@
     MENU: 'menu',
     PLAYING: 'playing',
     PAUSED: 'paused',
+    DEAD: 'dead',
     LOST: 'lost'
   });
 
@@ -49,11 +50,11 @@
       if (!/^-?\d+,-?\d+$/.test(chunkKey) || !Array.isArray(pairs)) continue;
       const validPairs = [];
       for (const entry of pairs) {
-        if (!Array.isArray(entry) || entry.length !== 2) continue;
-        const [idx, blockId] = entry;
+        if (!Array.isArray(entry) || ![2,3].includes(entry.length)) continue;
+        const [idx, blockId, level=0] = entry;
         if (Number.isInteger(idx) && idx >= 0 && idx < MAX_INDEX
           && Number.isInteger(blockId) && blockId >= 0 && blockId < blocks.length) {
-          validPairs.push([idx, blockId]);
+          if (game.validLevel(blockId,level)) validPairs.push(level ? [idx,blockId,level] : [idx,blockId]);
         }
       }
       if (validPairs.length) clean[chunkKey] = validPairs;
@@ -65,9 +66,11 @@
     if (!raw || typeof raw !== 'object' || raw.version !== VERSION) return null;
     const seed = normalizeSeed(raw.seed === undefined ? expectedSeed : raw.seed);
     if (expectedSeed !== undefined && seed !== normalizeSeed(expectedSeed)) return null;
-    const selected = Number.isInteger(raw.selected) && raw.selected >= 1 && raw.selected < blocks.length
+    let selected = Number.isInteger(raw.selected) && raw.selected >= 1 && raw.selected <= 9
       ? raw.selected
       : 1;
+    const legacyBlock = !raw.hotbar && selected <= 7 ? selected : null;
+    if (legacyBlock) selected = game.DEFAULT_HOTBAR.indexOf(legacyBlock) + 1 || selected;
     let player = null;
     if (raw.player && typeof raw.player === 'object') {
       const pos = raw.player.position;
@@ -76,14 +79,29 @@
         player = {
           position: [pos[0], pos[1], pos[2]],
           yaw: raw.player.yaw,
+          hp: isFiniteNumber(raw.player.hp) ? game.clamp(Math.round(raw.player.hp),0,20) : 20,
           pitch: Math.max(-1.55, Math.min(1.55, raw.player.pitch))
         };
       }
     }
     const savedAt = isFiniteNumber(raw.savedAt) && raw.savedAt > 0 ? raw.savedAt : Date.now();
     const playSeconds = isFiniteNumber(raw.playSeconds) && raw.playSeconds >= 0 ? raw.playSeconds : 0;
+    const entities = new Map();
+    for (const e of Array.isArray(raw.entities) ? raw.entities : []) {
+      if (!e || !Number.isSafeInteger(e.id) || e.id<1 || !Object.hasOwn(game.species,e.species)
+        || !isValidPlayerPosition([e.x,e.y,e.z]) || !isFiniteNumber(e.yaw) || !isFiniteNumber(e.hp) || e.hp<=0) continue;
+      entities.set(e.id,{id:e.id,species:e.species,x:e.x,y:e.y,z:e.z,yaw:e.yaw,hp:Math.min(e.hp,game.species[e.species].hp)});
+      if (entities.size===16) break;
+    }
     return {
       version: VERSION,
+      entities:[...entities.values()],
+      hotbar:game.DEFAULT_HOTBAR.map((fallback,i)=> {
+        // Original saves used block IDs 1–7 directly as their slot numbers.
+        if (legacyBlock && i+1===selected) return legacyBlock;
+        const b=raw.hotbar?.[i];
+        return Number.isInteger(b) && b>0 && blocks[b] ? b : fallback;
+      }),
       seed,
       savedAt,
       playSeconds,
@@ -135,6 +153,7 @@
       const clean = sanitizeSnapshot({ ...snapshot, version: VERSION }, snapshot?.seed);
       if (!clean) return { ok: false, reason: 'invalid' };
       try {
+        clean.savedAt = Math.max(clean.savedAt, this.timestamp(clean.seed) + 1);
         this.backend.setItem(storageKey(clean.seed), JSON.stringify(clean));
         this.backend.setItem(LAST_SEED_KEY, clean.seed);
         return { ok: true, savedAt: clean.savedAt };
@@ -144,25 +163,241 @@
       }
     }
 
-    load(seed) {
+    record(seed) {
       if (!this.backend) return null;
       try {
         const raw = this.backend.getItem(storageKey(seed));
         if (!raw) return null;
-        return sanitizeSnapshot(JSON.parse(raw), normalizeSeed(seed));
+        const entry = JSON.parse(raw);
+        if (isFiniteNumber(entry?.deletedAt)) return { deletedAt: entry.deletedAt };
+        // Untimed legacy data may initialize an empty seed, but must not appear
+        // newer on every read and override a dated save or deletion.
+        if (entry && (!isFiniteNumber(entry.savedAt) || entry.savedAt <= 0)) entry.savedAt = 1;
+        return sanitizeSnapshot(entry, normalizeSeed(seed));
       } catch {
         return null;
       }
     }
 
-    clear(seed) {
+    load(seed) {
+      const record = this.record(seed);
+      return record?.savedAt ? record : null;
+    }
+
+    timestamp(seed) {
+      const record = this.record(seed);
+      return record?.savedAt || record?.deletedAt || 0;
+    }
+
+    mirror(seed, record) {
       if (!this.backend) return false;
       try {
-        this.backend.removeItem(storageKey(seed));
+        this.backend.setItem(storageKey(seed), JSON.stringify(record));
         return true;
+      } catch { return false; }
+    }
+
+    clear(seed) {
+      if (!this.backend) return false;
+      return this.mirror(seed, { deletedAt: Math.max(Date.now(), this.timestamp(seed) + 1) });
+    }
+  }
+
+  class SqliteStorage {
+    static async open(legacy) {
+      // Fail before entering Emscripten's detached async loader on blocked WASM.
+      const response = await fetch('vendor/sql-wasm.wasm');
+      if (!response.ok) throw new Error('SQLite WASM unavailable');
+      const module = await WebAssembly.compile(await response.arrayBuffer());
+      const SQL = await new Promise((resolve, reject) => {
+        window.initSqlJs({
+          instantiateWasm(imports, ready) {
+            try { ready(new WebAssembly.Instance(module, imports)); }
+            catch (error) { reject(error); }
+          }
+        }).then(resolve, reject);
+      });
+      const backend=await new Promise((resolve,reject)=>{
+        const request=indexedDB.open('voxelcraft_sqlite_v1',1);
+        request.onupgradeneeded=()=>request.result.createObjectStore('db');
+        request.onsuccess=()=>resolve(request.result);
+        request.onerror=()=>reject(request.error);
+        request.onblocked=()=>reject(new Error('IndexedDB is blocked'));
+      });
+      return this.connect(SQL,backend,legacy);
+    }
+
+    static async connect(SQL, backend, legacy) {
+      const storage = new SqliteStorage(new SQL.Database(), undefined, legacy);
+      storage.backend = backend;
+      await storage.commit(() => {});
+      return storage;
+    }
+
+    // IndexedDB serializes readwrite transactions on this store across all tabs.
+    // The transform must run synchronously in onsuccess to keep the lock until put.
+    transact(transform) {
+      if (!this.backend) return this.write(transform(this.db.export()));
+      return new Promise((resolve, reject) => {
+        const tx = this.backend.transaction('db', 'readwrite');
+        const store = tx.objectStore('db');
+        const request = store.get('main');
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error || new Error('SQLite commit aborted'));
+        request.onsuccess = () => {
+          try { store.put(transform(request.result), 'main'); }
+          catch (error) { tx.abort(); reject(error); }
+        };
+      });
+    }
+
+    openCopy(bytes) {
+      const Database = this.db.constructor;
+      let db;
+      try {
+        db = new Database(bytes);
+        if (bytes) {
+          if (db.exec('PRAGMA quick_check')[0]?.values[0][0] !== 'ok') throw new Error('Corrupt database');
+          const schema = {
+            meta: 'key,value',
+            worlds: 'seed,saved_at,play_seconds,selected_slot,hotbar_json,player_x,player_y,player_z,player_yaw,player_pitch,player_hp',
+            block_edits: 'seed,chunk_key,cell_index,block_id,fluid_level',
+            world_entities: 'seed,entity_id,species,x,y,z,yaw,hp'
+          };
+          for (const [table, columns] of Object.entries(schema)) {
+            const actual = db.exec(`PRAGMA table_info(${table})`)[0]?.values.map(row => row[1]);
+            if (actual?.join(',') !== columns) throw new Error('Invalid schema');
+          }
+        }
       } catch {
-        return false;
+        db?.close();
+        db = new Database();
       }
+      return new SqliteStorage(db, undefined, this.legacy);
+    }
+
+    constructor(db,write=async()=>{},legacy=new GameStorage()) {
+      this.db=db;
+      this.write=write;
+      this.legacy=legacy;
+      this.pending=Promise.resolve();
+      db.run(`CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        INSERT OR IGNORE INTO meta VALUES ('schema_version','1');
+        CREATE TABLE IF NOT EXISTS worlds(seed TEXT PRIMARY KEY,saved_at INTEGER NOT NULL,play_seconds REAL NOT NULL,
+          selected_slot INTEGER NOT NULL,hotbar_json TEXT NOT NULL,player_x REAL,player_y REAL,player_z REAL,
+          player_yaw REAL,player_pitch REAL,player_hp REAL NOT NULL DEFAULT 20);
+        CREATE TABLE IF NOT EXISTS block_edits(seed TEXT NOT NULL,chunk_key TEXT NOT NULL,cell_index INTEGER NOT NULL,
+          block_id INTEGER NOT NULL,fluid_level INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(seed,chunk_key,cell_index));
+        CREATE TABLE IF NOT EXISTS world_entities(seed TEXT NOT NULL,entity_id INTEGER NOT NULL,species TEXT NOT NULL,
+          x REAL NOT NULL,y REAL NOT NULL,z REAL NOT NULL,yaw REAL NOT NULL,hp REAL NOT NULL,PRIMARY KEY(seed,entity_id));`);
+    }
+
+    commit(mutate) {
+      const operation = this.pending.then(async () => {
+        let staged, result;
+        try {
+          await this.transact(bytes => {
+            staged = this.openCopy(bytes);
+            result = mutate(staged);
+            return staged.db.export();
+          });
+        } catch (error) {
+          staged?.db.close();
+          throw error;
+        }
+        this.db.close();
+        this.db = staged.db;
+        return result;
+      });
+      this.pending = operation.catch(() => {});
+      return operation;
+    }
+    isAvailable(){ return true; }
+    rows(sql,seed){ return this.db.exec(sql,[seed])[0]?.values || []; }
+    getLastSeed(){ return this.rows('SELECT value FROM meta WHERE key=?','last_seed')[0]?.[0] || this.legacy.getLastSeed(); }
+    async setLastSeed(seed){
+      try {
+        await this.commit(copy => { copy.db.run('INSERT OR REPLACE INTO meta VALUES (?,?)',['last_seed',normalizeSeed(seed)]); });
+        this.legacy.setLastSeed(seed);
+        return true;
+      } catch { return false; }
+    }
+    record(seed){
+      const row=this.rows('SELECT * FROM worlds WHERE seed=?',seed)[0];
+      if (!row) {
+        const deletedAt = Number(this.rows('SELECT value FROM meta WHERE key=?','deleted:'+seed)[0]?.[0]);
+        return deletedAt ? {deletedAt} : null;
+      }
+      const [,savedAt,playSeconds,selected,json,x,y,z,yaw,pitch,hp]=row;
+      let hotbar;
+      try { hotbar=JSON.parse(json); } catch { /* use defaults */ }
+      const edits=Object.create(null);
+      for (const [,k,i,b,l] of this.rows('SELECT * FROM block_edits WHERE seed=?',seed)) (edits[k]??=[]).push([i,b,l]);
+      const entities=this.rows('SELECT * FROM world_entities WHERE seed=?',seed).map(([,id,species,x,y,z,yaw,hp])=>({id,species,x,y,z,yaw,hp}));
+      return sanitizeSnapshot({version:VERSION,seed,savedAt,playSeconds,selected,hotbar,entities,edits,player:{position:[x,y,z],yaw,pitch,hp}},seed);
+    }
+    timestamp(seed) {
+      return this.rows('SELECT saved_at FROM worlds WHERE seed=?',seed)[0]?.[0]
+        || Number(this.rows('SELECT value FROM meta WHERE key=?','deleted:'+seed)[0]?.[0]) || 0;
+    }
+
+    load(seed) {
+      seed = normalizeSeed(seed);
+      let current = this.record(seed);
+      const local = this.legacy.record(seed);
+      const localTime = local?.savedAt || local?.deletedAt || 0;
+      const sqlTime = current?.savedAt || current?.deletedAt || 0;
+      if (localTime > sqlTime || (localTime === sqlTime && local?.deletedAt && current?.savedAt)) {
+        current = local;
+        // Recheck after acquiring the write lock: another tab may have saved since load.
+        this.commit(copy => {
+          const latest = copy.timestamp(seed);
+          if (localTime > latest || (local.deletedAt && localTime === latest)) copy.replace(seed, local);
+        });
+      } else if (sqlTime > localTime || (current?.deletedAt && local?.savedAt)) this.legacy.mirror(seed, current);
+      return current?.savedAt ? current : null;
+    }
+
+    replace(seed, s) {
+      for (const table of ['worlds','block_edits','world_entities']) this.db.run(`DELETE FROM ${table} WHERE seed=?`,[seed]);
+      if (s.deletedAt) {
+        this.db.run('INSERT OR REPLACE INTO meta VALUES (?,?)',['deleted:'+seed,String(s.deletedAt)]);
+        return;
+      }
+      this.db.run('DELETE FROM meta WHERE key=?',['deleted:'+seed]);
+      const p = s.player;
+      this.db.run('INSERT INTO worlds VALUES (?,?,?,?,?,?,?,?,?,?,?)',[seed,s.savedAt,s.playSeconds,s.selected,JSON.stringify(s.hotbar),
+        ...(p?.position||[null,null,null]),p?.yaw??null,p?.pitch??null,p?.hp??20]);
+      const stmt=this.db.prepare('INSERT OR REPLACE INTO block_edits VALUES (?,?,?,?,?)');
+      try {
+        for (const [key,pairs] of Object.entries(s.edits)) for (const [i,b,l=0] of pairs) stmt.run([seed,key,i,b,l]);
+      } finally { stmt.free(); }
+      for (const e of s.entities) this.db.run('INSERT INTO world_entities VALUES (?,?,?,?,?,?,?,?)',[seed,e.id,e.species,e.x,e.y,e.z,e.yaw,e.hp]);
+    }
+
+    async writeRecord(seed, record, field) {
+      await this.commit(copy => {
+        record[field] = Math.max(record[field], copy.timestamp(seed)+1, this.legacy.timestamp(seed)+1);
+        copy.replace(seed,record);
+        if (record.savedAt) copy.db.run('INSERT OR REPLACE INTO meta VALUES (?,?)',['last_seed',seed]);
+      });
+      if (this.legacy.timestamp(seed) <= record[field]) this.legacy.mirror(seed,record);
+    }
+
+    async clear(seed) {
+      try {
+        await this.writeRecord(normalizeSeed(seed), {deletedAt:Date.now()}, 'deletedAt');
+        return true;
+      } catch { return false; }
+    }
+
+    async save(snapshot) {
+      try {
+        const s = sanitizeSnapshot({...snapshot,version:VERSION},snapshot.seed);
+        await this.writeRecord(s.seed,s,'savedAt');
+        this.legacy.setLastSeed(s.seed);
+        return {ok:true,savedAt:s.savedAt};
+      } catch(error) { return {ok:false,error}; }
     }
   }
 
@@ -171,6 +406,7 @@
       this.phase = PHASES.MENU;
       this.seed = normalizeSeed(seed);
       this.selected = selected;
+      this.hotbar=[...game.DEFAULT_HOTBAR];
       this.playSeconds = playSeconds;
       this.savedAt = savedAt;
       this.restored = restored;
@@ -220,14 +456,17 @@
       }
     }
 
-    snapshot(world, player) {
+    snapshot(world, player, animals) {
       return {
         version: VERSION,
         seed: this.seed,
         savedAt: Date.now(),
         playSeconds: Math.round(this.playSeconds * 10) / 10,
         selected: this.selected,
+        hotbar:[...this.hotbar],
+        entities:animals?.entities.map(({id,species,x,y,z,yaw,hp})=>({id,species,x,y,z,yaw,hp})) || [],
         player: {
+          hp:player.hp,
           position: [...player.position],
           yaw: player.yaw,
           pitch: player.pitch
@@ -243,6 +482,7 @@
     normalizeSeed,
     isValidPlayerPosition,
     GameStorage,
+    SqliteStorage,
     GameState
   });
 })();

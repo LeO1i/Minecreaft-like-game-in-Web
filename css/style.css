@@ -55,8 +55,8 @@ body { margin: 0; overflow: hidden; }
   position: relative;
   display: grid;
   place-items: center;
-  width: clamp(36px, 11vw, 50px);
-  height: clamp(36px, 11vw, 50px);
+  width: min(9.5vw, 50px);
+  height: min(9.5vw, 50px);
   padding: 0;
   border: 2px solid #5a6d60;
   background: #2c4139;
@@ -125,6 +125,16 @@ h1 span { color: var(--leaf); }
 }
 #play:hover { background: #ddf3aa; }
 #play:disabled { opacity: .55; cursor: default; }
+#flash { position:absolute; inset:0; background:#e3180a; opacity:0; pointer-events:none; }
+.vitals { display:flex; justify-content:space-between; font:bold min(4vw,22px) monospace; filter:drop-shadow(1px 2px 1px #14161d); }
+#hearts { background:linear-gradient(to right,#ff4148 var(--hp),#493335 var(--hp)); color:transparent; background-clip:text; -webkit-background-clip:text; }
+#air { color:#9ce8ff; }
+#death { background:#580d0d99; text-align:center; }
+#picker .menu { width:min(100%,710px); padding:20px; }
+#picker h2 { margin:0; }
+#choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(86px,1fr)); gap:6px; margin-bottom:16px; }
+#choices button { display:grid; justify-items:center; gap:5px; padding:8px 2px; font-size:11px; }
+#choices canvas { image-rendering:pixelated; }
 .actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
