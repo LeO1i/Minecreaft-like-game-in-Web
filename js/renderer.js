@@ -13,6 +13,7 @@
   const palette=['#693d29','#fffaf0','#ef929e','#f7b82d','#de3333','#eadfc4','#53453f','#181613','#a95568'];
   const MAX_QUADS = 15000;
   palette.push('#6a994d','#eee8d7','#292431','#ff1936','#228d90','#374d94');
+  const SKIN=palette.push('#d8a47f')-1, SLEEVE=palette.push('#2f8a96')-1;
   const VERTEX_FLOATS = 6;
   const QUAD_FLOATS = VERTEX_FLOATS * 4;
   const SKY = [0.67, 0.82, 0.89];
@@ -25,6 +26,10 @@
       indices.set([a, a + 1, a + 2, a, a + 2, a + 3], quad * 6);
     }
     return indices;
+  }
+
+  function blockTile(id,tile,nz) {
+    return nz===1 && (id===game.CRAFTING_TABLE || id===game.FURNACE) ? blocks[id].side+1 : blocks[id][tile];
   }
 
   function buildMesh(world, chunk) {
@@ -56,7 +61,7 @@
               base=world.fluidHeight(wx+nx,y,wz+nz);
               if (base>=height) continue;
             }
-            const tileId = nz===1 && (id===game.CRAFTING_TABLE || id===game.FURNACE) ? blocks[id].side+1 : blocks[id][tile];
+            const tileId = blockTile(id,tile,nz);
             const left = (tileId % (ATLAS / TILE)) * TILE / ATLAS;
             const top = Math.floor(tileId / (ATLAS / TILE)) * TILE / ATLAS;
             const right = left + TILE / ATLAS - INSET;
@@ -100,11 +105,22 @@
       ['#cd8128','......./....##./..##+##/.#+##+#/#+####./####.../.##....','#ffda84']
     ];
     const tools=['.#####./#..+..#/...+.../...+.../...+.../...+.../...+...',
-      '...+##./..#####/...+###/...+..#/...+.../...+.../...+...',
+      '.##+.../#####../###+.../#..+.../...+.../...+.../...+...',
       '..###../.#####./.#####./..###../...+.../...+.../...+...',
       '...#.../..###../..###../..###../.+++++./...+.../...+...'];
     for (const color of ['#e3a767','#84868c','#e1ecf2','#21e6cd']) {
       for (const shape of tools) icons.push([color,shape,'#99552b']);
+    }
+    icons.push(['#de7949',ingot],['#2654bb','...##../..+###./.+####./.+####./.####../..##.../.......','#649bfe'],
+      ['#c61922','......./....#../..#..../...+#../..+###./.#####+/..###..','#ff5145'],
+      ['#0aba68','..+++../.+##+#./.+##+#./.+##+#./.+##+#./.####../..###..','#83ffc4']);
+    for (const shape of tools) icons.push(['#ffcd34',shape,'#92522a']);
+    const armor=['......./.+++++./+######/#######/##...##/#.....#/.......',
+      '#+...+#/##+++##/#######/.#####./.#####./.#####./..###..',
+      '.+++++./.#####./.#####./.##.##./.##.##./.##.##./.##.##.',
+      '......./.++.++./.##.##./.##.##./+##.##+/###.###/.......'];
+    for (const color of ['#d9784a','#bac5cb','#efb525','#23cfc7']) {
+      for (const shape of armor) icons.push([color,shape]);
     }
     icons.forEach(([color,shape,accent='#fff3d9'],i)=>{
       const tile=64+i;
@@ -128,7 +144,8 @@
       [113, 77, 47], [160, 114, 65], [64, 116, 68], [212, 187, 129], [67, 146, 184],
       [218,53,9],[104,111,109],[185,132,76],[168,71,51],[173,227,249],[64,65,66],
       [37,35,36],[211,166,132],[255,202,41],[43,234,222],[35,21,57],[144,133,129],[233,246,255],[255,212,91],
-      [177,116,59],[136,88,52],[160,103,56],[120,123,122],[95,94,99],[137,134,131]
+      [177,116,59],[136,88,52],[160,103,56],[120,123,122],[95,94,99],[137,134,131],
+      [228,127,71],[29,74,184],[226,31,39],[20,207,111]
     ];
     for (let tile = 0; tile < colors.length; tile++) {
       for (let y = 0; y < TILE; y++) {
@@ -155,7 +172,15 @@
           if (tile===22 && random<12) color=[168,92,29];
           if (tile===23 && (!(x%5) || !(y%5))) tone-=70;
           if ((tile===24 || tile===25) && (x<2 || x>13 || y<3 || y>13)) tone-=54;
-          if (tile>=26 && (x===0 || y===0 || x===15 || y===15)) tone-=35;
+          if (tile>=26 && tile<=28 && (x===0 || y===0 || x===15 || y===15)) tone-=35;
+          if (tile>=29) {
+            const fleck=((x>>1)*7+(y>>1)*11+tile)%13;
+            if (fleck>2) color=colors[3];
+            else {
+              if (tile===29 && !fleck) color=[52,170,147];
+              tone+=y%2 ? -25 : 24;
+            }
+          }
           if (tile===28 && x>2 && x<13 && (y===4 || (y>7 && y<14))) color=[31,29,27];
           ctx.fillStyle = 'rgb(' + color.map(channel => Math.round(channel + tone)).join(',') + ')';
           ctx.fillRect((tile % COLS) * TILE + x, Math.floor(tile / COLS) * TILE + y, 1, 1);
@@ -166,6 +191,165 @@
     seedItemIcons(ctx);
     palette.forEach((color,i)=>{ctx.fillStyle=color; ctx.fillRect(i,ATLAS-1,1,1);});
     return canvas;
+  }
+
+  function getCrackStage(progress) {
+    return Number.isFinite(progress) && progress>0 ? Math.min(9,Math.floor(progress*10)) : -1;
+  }
+
+  function createCrackAtlas() {
+    const canvas=document.createElement('canvas');
+    canvas.width=10*TILE;
+    canvas.height=TILE;
+    const ctx=canvas.getContext('2d');
+    // Each digit is the first stage when that pixel joins the fracture.
+    const fracture=[
+      '...8......9.....',
+      '....7....8...9..',
+      '....6...7....8..',
+      '....5.56....7.89',
+      '87.7.4......6...',
+      '..65.3......5678',
+      '.9..432...345.89',
+      '......1..2......',
+      '......1001......',
+      '765..2....2.....',
+      '...43.....334...',
+      '.65.......4.55..',
+      '7.6.......56.6..',
+      '...7.....677..7.',
+      '...8.....7.89..8',
+      '....9.....8.....'
+    ];
+    for (let stage=0;stage<10;stage++) {
+      ctx.fillStyle=`rgba(16, 18, 20, ${.62+stage*.04})`;
+      for (let y=0;y<TILE;y++) for (let x=0;x<TILE;x++) {
+        const first=fracture[y][x];
+        if (first!=='.' && Number(first)<=stage) ctx.fillRect(stage*TILE+x,y,1,1);
+      }
+    }
+    return canvas;
+  }
+
+  // Procedural gold tools point straight up; bundled tool sprites run bottom-left to top-right.
+  // Applied before the -90 deg Y handheld turn so blades/spikes face forward along -Z.
+  function toolRoll(id) {
+    return (id>=156 ? -20 : 25)*Math.PI/180;
+  }
+
+  function computeHandPose({heldId,isBlock,isTool,walkPhase=0,walkBob=0,time=0,
+    action='idle',actionProgress=0,minePhase=0,equipProgress=1}) {
+    const sway=walkBob*Math.sin(walkPhase), equipDip=(1-equipProgress)*(1-equipProgress);
+    const empty=!heldId && !isBlock && !isTool;
+    let x=(empty ? .52 : isTool ? .56 : .43)+.042*sway;
+    let y=(empty ? -.43 : isTool ? -.52 : -.16)+.006*Math.sin(time*2)+.028*walkBob*(Math.cos(2*walkPhase)-1)-.55*equipDip;
+    let z=empty ? -.79 : isBlock ? -1.1 : isTool ? -.78 : -.94;
+    let rotX=empty ? .42 : isBlock ? .29 : isTool ? 0 : -.14;
+    let rotY=empty ? .52 : isBlock ? .62 : isTool ? 0 : .05;
+    let rotZ=.04*sway;
+    const progress=action==='mine' && minePhase ? minePhase/(2*Math.PI)%1 : actionProgress;
+    const s=Math.sin(Math.sqrt(progress)*Math.PI), s2=Math.sin(progress*progress*Math.PI);
+    const sArc=Math.sin(Math.sqrt(progress)*2*Math.PI), sLin=Math.sin(progress*Math.PI);
+    if (action==='mine') {
+      if (isTool) {
+        x-=.34*s; y+=.16*sArc; z-=.16*sLin;
+        rotX-=1.04*s; rotY-=.40*s+.20*s2; rotZ+=1.08*s;
+      } else {
+        x-=.24*s; y+=(empty ? .055 : .105)*s-.11*s2; z-=.22*s;
+        rotX+=(empty ? .32 : .55)*s;
+        rotZ+=.54*s+.22*s2;
+      }
+    } else if (action==='attack') {
+      if (isTool) {
+        x-=.40*s; y+=.20*sArc; z-=.20*sLin;
+        rotX-=1.12*s; rotY-=.45*s+.22*s2; rotZ+=1.18*s;
+      } else {
+        // Pitch the entire arm so the sleeve continues below the viewport at full reach.
+        x-=.36*s; y+=(empty ? .07 : .18)*s-.12*s2; z-=(empty ? .25 : .18)*s;
+        rotZ+=(empty ? .2 : .55)*s;
+        rotX+=(empty ? .42 : .6)*s;
+        rotY+=.3*s2;
+      }
+    } else if (action==='place') {
+      if (isTool) {
+        x-=.22*s; y+=.10*sArc; z-=.12*sLin;
+        rotX-=.68*s; rotY-=.26*s; rotZ+=.68*s;
+      } else {
+        x-=.14*s; y-=.07*s2; z-=.24*s;
+        rotX+=.18*s;
+      }
+    } else if (action==='eat') {
+      const lift=Math.sin(Math.PI*progress);
+      x-=.41*lift; y+=(.07+.025*Math.sin(10*Math.PI*progress))*lift;
+      z+=.29*lift; rotZ+=.62*lift;
+    }
+    return {x,y,z,rotX,rotY,rotZ,scale:1};
+  }
+
+  function buildHandVertices(hand,pose=computeHandPose(hand),edges=[]) {
+    const vertices=[];
+    const {rotX,rotY,rotZ,scale}=pose;
+    const cx=Math.cos(rotX),sx=Math.sin(rotX),cy=Math.cos(rotY),sy=Math.sin(rotY),cz=Math.cos(rotZ),sz=Math.sin(rotZ);
+    function vertex(x,y,z,u,v,shade) {
+      const a=x*cz-y*sz,b=x*sz+y*cz,c=b*sx+z*cx;
+      vertices.push(pose.x+scale*(a*cy+c*sy),pose.y+scale*(b*cx-z*sx),pose.z+scale*(c*cy-a*sy),u,v,shade);
+    }
+    const {heldId,isBlock,isTool}=hand;
+    function arm(start,end,width,color) {
+      for (const face of FACES) for (const [i,j,k] of face.points) {
+        const z=k?end:start;
+        const u=(color+.5)/ATLAS,v=1-.5/ATLAS;
+        vertex((i-.5)*width,(j-.5)*width,z,u,v,face.shade);
+      }
+    }
+    if (!heldId) {
+      arm(-.36,.06,.21,SKIN);
+      arm(.06,.36,.21,SLEEVE);
+      return vertices;
+    }
+    const icon=game.Textures.getTileForItem(heldId);
+    const size=isTool ? .68 : .44, thickness=isTool ? .0425 : .035;
+    // Match Minecraft handheld.json: roll, turn -90 deg around Y (edge-forward along -Z), offset grip to hand origin.
+    const roll=isTool ? toolRoll(heldId) : 0, cr=Math.cos(roll), sr=Math.sin(roll);
+    const sprite=(i,j,k,u,v,shade)=>{
+      const lx=(i-.5)*size, ly=(j-.5)*size, lz=(k-.5)*thickness;
+      if (!isTool) return vertex(lx,ly,lz,u,v,shade);
+      const rx=lx*cr-ly*sr, ry=lx*sr+ly*cr;
+      vertex(-lz+1.13/16,ry+3.2/16,rx+1.13/16,u,v,shade);
+    };
+    for (const face of FACES) {
+      const nz=face.normal[2];
+      if (!isBlock && !nz) continue;
+      const tile=isBlock ? blockTile(heldId,face.tile,nz) : icon;
+      face.points.forEach(([i,j,k],index)=>{
+        // Align texel boundaries with the side walls on both sprite faces.
+        const inset=isBlock ? .005 : .00001;
+        const right=isBlock ? index===1 || index===2 : i===1;
+        const u=(tile%COLS+(right ? 1-inset : inset))/COLS;
+        const v=(Math.floor(tile/COLS)+(index<2 ? 1-inset : inset))/COLS;
+        if (isBlock) vertex((i-.5)*.38,(j-.5)*.38,(k-.5)*.38,u,v,face.shade);
+        else sprite(i,j,k,u,v,1);
+      });
+    }
+    for (const edge of edges) sprite(...edge);
+    return vertices;
+  }
+
+  // Extrude only opaque pixel boundaries, including holes in the sprite.
+  function spriteEdges(atlas,tile) {
+    const left=tile%COLS*TILE,top=Math.floor(tile/COLS)*TILE;
+    const pixels=atlas.getContext('2d').getImageData(left,top,TILE,TILE).data;
+    const solid=(x,y)=>x>=0 && x<TILE && y>=0 && y<TILE && pixels[(y*TILE+x)*4+3]>2;
+    const edges=[];
+    for (let y=0;y<TILE;y++) for (let x=0;x<TILE;x++) {
+      if (!solid(x,y)) continue;
+      for (const {normal:[dx,dy,dz],points,shade} of FACES) {
+        if (dz || solid(x+dx,y-dy)) continue;
+        for (const [i,j,k] of points) edges.push([(x+i)/TILE,1-(y+1-j)/TILE,k,
+          (left+x+.5)/ATLAS,(top+y+.5)/ATLAS,shade]);
+      }
+    }
+    return edges;
   }
 
   const WORLD_VERT = `
@@ -263,11 +447,14 @@
       this.atlas = createAtlas();
       this.texture = gl.createTexture();
       this.refreshAtlas();
+      this.crackAtlas=createCrackAtlas();
+      this.crackTexture=gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D,this.crackTexture);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,this.crackAtlas);
+      this.configureTexture();
+      gl.bindTexture(gl.TEXTURE_2D,this.texture);
+      this.configureTexture();
       game.Textures?.loadOfficialAtlas(this.atlas,()=>this.refreshAtlas());
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
       this.lineBuffer = gl.createBuffer();
       const low = -0.003, high = 1.003;
@@ -281,7 +468,16 @@
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
 
+    configureTexture() {
+      const gl=this.gl;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+
     refreshAtlas() {
+      this.edgeCache=new Map();
       const gl=this.gl;
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D,this.texture);
@@ -498,6 +694,78 @@
       gl.disableVertexAttribArray(this.linePosition);
     }
 
+    useAtlasProgram(matrix,eye,sky,fog,lightScale,alpha) {
+      const {gl,uniforms}=this;
+      gl.useProgram(this.program);
+      gl.uniformMatrix4fv(uniforms.Matrix,false,matrix);
+      gl.uniform3fv(uniforms.Eye,eye);
+      gl.uniform3fv(uniforms.Sky,sky);
+      gl.uniform2fv(uniforms.Fog,fog);
+      gl.uniform1f(uniforms.Light,lightScale);
+      gl.uniform1i(uniforms.Atlas,0);
+      gl.uniform1f(uniforms.Alpha,alpha);
+      this.attributes.forEach(attribute=>gl.enableVertexAttribArray(attribute));
+    }
+
+    drawMiningOverlay(mining,matrix,eye,sky,fog,lightScale=1) {
+      const stage=getCrackStage(mining?.progress);
+      if (stage<0 || !this.crackTexture) return;
+      const gl=this.gl,vertices=[];
+      for (const face of FACES) face.points.forEach(([x,y,z],i)=>{
+        const u=(stage+Number(i===1 || i===2))/10;
+        vertices.push(mining.x+x*1.004-.002,mining.y+y*1.004-.002,mining.z+z*1.004-.002,u,i<2?1:0,1);
+      });
+      this.useAtlasProgram(matrix,eye,sky,fog,lightScale,.85);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D,this.crackTexture);
+      gl.enable(gl.BLEND);
+      gl.depthMask(false);
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(-1,-1);
+      gl.depthFunc(gl.LEQUAL);
+      this.drawDynamic(vertices);
+      gl.depthFunc(gl.LESS);
+      gl.disable(gl.POLYGON_OFFSET_FILL);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+      gl.bindTexture(gl.TEXTURE_2D,this.texture);
+    }
+
+    drawHand(hand,lightScale=1) {
+      const {gl,canvas,texture}=this;
+      if (!texture) return;
+      const aspect=(canvas.width||canvas.clientWidth)/(canvas.height||canvas.clientHeight);
+      const projection=game.perspective(65*Math.PI/180,aspect,.03,10);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D,texture);
+      this.useAtlasProgram(projection,[0,0,0],SKY,[999,1000],lightScale,1);
+      let edges;
+      if (hand.heldId && !hand.isBlock) {
+        const tile=game.Textures.getTileForItem(hand.heldId);
+        if (!this.edgeCache.has(tile)) this.edgeCache.set(tile,spriteEdges(this.atlas,tile));
+        edges=this.edgeCache.get(tile);
+      }
+      const pose=computeHandPose(hand);
+      // Anchor held tools in the lower-right across aspect ratios; keep blocks/items inset on portrait screens.
+      if (hand.isTool) {
+        pose.x*=Math.min(1,aspect/(16/9));
+      } else {
+        const margin=hand.heldId ? .48 : 0;
+        pose.x*=Math.min(1,Math.max(0,(aspect-margin)/(1.3-margin)));
+      }
+      const vertices=buildHandVertices(hand,pose,edges);
+      const translucent=hand.isBlock && blocks[hand.heldId]?.translucent;
+      if (translucent) {
+        // Draw the opaque arm behind the glass before blending its faces.
+        vertices.push(...vertices.splice(0,6*4*VERTEX_FLOATS));
+        gl.enable(gl.BLEND);
+      }
+      this.drawDynamic(vertices);
+      if (translucent) gl.disable(gl.BLEND);
+      this.attributes.forEach(attribute=>gl.disableVertexAttribArray(attribute));
+    }
+
     draw(world, eye, yaw, pitch, target, underwater,animals=[],extras={}) {
       const { gl, canvas, uniforms } = this;
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -524,18 +792,13 @@
         }
       }
 
-      gl.useProgram(this.program);
-      gl.uniformMatrix4fv(uniforms.Matrix, false, matrix);
-      gl.uniform3fv(uniforms.Eye, eye);
-      gl.uniform3fv(uniforms.Sky, sky);
-      gl.uniform2fv(uniforms.Fog, lava ? [.5,6] : underwater ? [1, 19] : [atmosphere?.fogNear??23, atmosphere?.fogFar??46]);
-      gl.uniform1f(uniforms.Light,atmosphere?.lightScale??1);
-      gl.uniform1i(uniforms.Atlas, 0);
-      gl.uniform1f(uniforms.Alpha, 1);
-      this.attributes.forEach(attribute => gl.enableVertexAttribArray(attribute));
+      const fog=lava ? [.5,6] : underwater ? [1,19] : [atmosphere?.fogNear??23,atmosphere?.fogFar??46];
+      const lightScale=atmosphere?.lightScale??1;
+      this.useAtlasProgram(matrix,eye,sky,fog,lightScale,1);
       for (const chunk of visible) chunk.mesh.opaque.forEach(batch => this.drawBatch(batch));
       this.drawAnimals(animals);
       if (extras.drops?.length) this.drawDrops(extras.drops,extras.time);
+      if (extras.mining?.progress>0) this.drawMiningOverlay(extras.mining,matrix,eye,sky,fog,lightScale);
 
       this.updateWater(visible.flatMap(chunk => chunk.mesh.water), game.direction(yaw, pitch));
       gl.uniform1f(uniforms.Alpha, 0.52);
@@ -560,8 +823,9 @@
         gl.drawArrays(gl.LINES, 0, 24);
         gl.disableVertexAttribArray(this.linePosition);
       }
+      if (extras.hand) this.drawHand(extras.hand,lightScale);
     }
   }
 
-  Object.assign(game, { buildMesh, Renderer, createAtlas });
+  Object.assign(game, { buildMesh, Renderer, createAtlas, createCrackAtlas, getCrackStage, computeHandPose, buildHandVertices });
 })();

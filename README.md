@@ -1,8 +1,12 @@
 # VoxelCraft
 
-VoxelCraft is a first-person survival sandbox with 23 building blocks, seeded terrain, snowy peaks, underground ores, lava pools and unbreakable bedrock. Fight hostile creatures, hunt animals and collect dropped items by walking near them. Solid walls block pickup. Uncollected drops disappear after five minutes.
+VoxelCraft is a first-person survival sandbox with 27 building blocks, seeded terrain, snowy peaks, underground ores, lava pools and unbreakable bedrock. Fight hostile creatures, hunt animals and collect dropped items by walking near them. Solid walls block pickup. Uncollected drops disappear after five minutes.
 
 Use the inventory’s 2×2 grid for simple recipes. Place a crafting table for a 3×3 grid, or put an ingredient above fuel in a furnace to smelt ore or cook food. Pickaxes, axes, shovels and swords wear out with use. Watch the durability bar under each tool.
+
+Use a stone pickaxe or better for copper and lapis, and iron or better for redstone and emerald. Smelt copper ore into ingots. Gold tools mine quickly but wear out after 32 uses and harvest at wood tier.
+
+Craft helmets, chestplates, leggings and boots at a crafting table using copper, iron, gold or diamonds. Move each piece to its armor slot or right-click while holding it to equip or swap. Shields show protection. Armor wears down from hits, falls and lava, and stays equipped on respawn. Drowning and starvation bypass it.
 
 Water flows seven blocks and lava flows three. Break a source to drain its streams. Two neighboring water sources can replenish a gap. Water cools lava into obsidian or cobblestone; falling lava hitting water makes stone.
 
@@ -23,7 +27,7 @@ The bundled pixel art uses Minecraft 1.20 texture filenames. Official Minecraft 
 Run the full suite, including the bundled SQLite engine:
 
 ```sh
-node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hunger.test.cjs tests/drops-weather.test.cjs tests/textures.test.cjs
+node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hunger.test.cjs tests/drops-weather.test.cjs tests/textures.test.cjs tests/player-interactions.test.cjs
 ```
 
 ## Controls
@@ -37,7 +41,8 @@ node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hun
 | Left click | Hold to mine a block, or click to attack a nearby creature |
 | Right click | Use a crafting table or furnace, eat held food, or place a block |
 | 1–9 or mouse wheel | Select a hotbar slot |
-| E | Open or close inventory and crafting. Select a stack, then click a slot to swap or a grid cell to add one ingredient. Click the output to collect it. |
+| E | Open or close inventory and crafting. Click to lift a stack, merge or swap. Drag a stack to move it or add one ingredient to a grid cell. Click the output to collect it. |
+| Right-click in inventory | Pick up half a stack, or place one carried item. Hold and drag to place one per slot or grid cell. Closing returns unused items to inventory and drops overflow nearby. |
 | Q | Drop one item from the selected stack |
 | T | Cycle through clear skies, rain and thunderstorms |
 | Esc | Close the inventory or pause and release the mouse |

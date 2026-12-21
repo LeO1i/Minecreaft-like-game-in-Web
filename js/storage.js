@@ -67,8 +67,25 @@
     const def=game.getItemDef(stack.id);
     if (!def) return null;
     const wear=stack.durability;
-    if (def.tool && wear!=null && (!Number.isInteger(wear) || wear<1 || wear>def.tool.durability)) return null;
+    const equipment=def.tool??def.armor;
+    if (equipment && wear!=null && (!Number.isInteger(wear) || wear<1 || wear>equipment.durability)) return null;
     return game.createStack(stack.id,Math.min(stack.count,def.maxStack),wear);
+  }
+
+  function cleanArmor(armor) {
+    return game.ARMOR_SLOTS.map((slot,i)=>{
+      const stack=cleanStack(armor?.[i]);
+      return game.getItemDef(stack?.id)?.armor?.slot===slot ? stack : null;
+    });
+  }
+
+  function appendSnapshotDrop(drops,drop) {
+    // Match DropManager.spawn: greatest age first, earliest insertion on ties.
+    if (drops.length>=128) {
+      const oldest=drops.reduce((a,b)=>a.age>=b.age ? a : b);
+      drops.splice(drops.indexOf(oldest),1);
+    }
+    drops.push(drop);
   }
 
   function sanitizeSnapshot(raw, expectedSeed) {
@@ -89,7 +106,7 @@
           ...(raw.player.hunger!=null ? game.Hunger.createState(raw.player) : {}),
           position: [pos[0], pos[1], pos[2]],
           yaw: raw.player.yaw,
-          hp: isFiniteNumber(raw.player.hp) ? game.clamp(Math.round(raw.player.hp),0,20) : 20,
+          hp: isFiniteNumber(raw.player.hp) ? game.clamp(raw.player.hp,0,20) : 20,
           pitch: Math.max(-1.55, Math.min(1.55, raw.player.pitch))
         };
       }
@@ -104,14 +121,15 @@
       if (entities.size===20) break;
     }
     const survival={};
+    if (Array.isArray(raw.armor)) survival.armor=cleanArmor(raw.armor);
     if (Array.isArray(raw.inventory)) survival.inventory=Array.from({length:36},(_,i)=>cleanStack(raw.inventory[i]));
     if (raw.weather) survival.weather=new game.WeatherSystem(raw.weather).exportState();
     if (Array.isArray(raw.drops)) {
       survival.drops=[];
-      for (const d of raw.drops.slice(0,128)) {
+      for (const d of raw.drops) {
         if (!d || !isValidPlayerPosition([d.x,d.y,d.z]) || d.age>=300) continue;
         const stack=cleanStack({id:d.itemId,count:d.count,durability:d.durability});
-        if (stack) survival.drops.push({itemId:stack.id,count:stack.count,durability:stack.durability??null,
+        if (stack) appendSnapshotDrop(survival.drops,{itemId:stack.id,count:stack.count,durability:stack.durability??null,
           x:d.x,y:d.y,z:d.z,age:isFiniteNumber(d.age)?Math.max(0,d.age):0});
       }
     }
@@ -391,7 +409,7 @@
       try { extra=JSON.parse(this.rows('SELECT value FROM meta WHERE key=?','survival:'+seed)[0]?.[0] ?? '{}'); }
       catch { /* Recover the base world if supplementary data is corrupt. */ }
       return sanitizeSnapshot({version:VERSION,seed,savedAt,playSeconds,selected,hotbar,entities,edits,
-        inventory:extra?.inventory,weather:extra?.weather,drops:extra?.drops,
+        inventory:extra?.inventory,armor:extra?.armor,weather:extra?.weather,drops:extra?.drops,
         player:{...extra?.vitals,position:[x,y,z],yaw,pitch,hp}},seed);
     }
     revision(seed) {
@@ -431,9 +449,9 @@
       this.db.run('DELETE FROM meta WHERE key=?',['deleted:'+seed]);
       const p = s.player;
       const vitals=p?.hunger!=null ? game.Hunger.createState(p) : undefined;
-      if (s.inventory || s.weather || s.drops || vitals) {
+      if (s.inventory || s.armor || s.weather || s.drops || vitals) {
         this.db.run('INSERT INTO meta VALUES (?,?)',['survival:'+seed,
-          JSON.stringify({inventory:s.inventory,weather:s.weather,drops:s.drops,vitals})]);
+          JSON.stringify({inventory:s.inventory,armor:s.armor,weather:s.weather,drops:s.drops,vitals})]);
       }
       this.db.run('INSERT INTO worlds VALUES (?,?,?,?,?,?,?,?,?,?,?)',[seed,s.savedAt,s.playSeconds,s.selected,JSON.stringify(s.hotbar),
         ...(p?.position||[null,null,null]),p?.yaw??null,p?.pitch??null,p?.hp??20]);
@@ -542,6 +560,7 @@
         selected: this.selected,
         hotbar:[...this.hotbar],
         inventory:this.inventory?.map(stack=>stack && {...stack}),
+        armor:cleanArmor(this.armor??player.armor),
         weather:weather?.exportState(),
         drops:drops?.exportDrops(),
         entities:animals?.entities.map(({id,species,x,y,z,yaw,hp})=>({id,species,x,y,z,yaw,hp})) || [],
@@ -562,6 +581,7 @@
     PHASES,
     normalizeSeed,
     isValidPlayerPosition,
+    appendSnapshotDrop,
     GameStorage,
     SqliteStorage,
     GameState

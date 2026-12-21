@@ -12,7 +12,7 @@ const { ITEMS: I, getItemDef, createStack: stack, canHarvest, getMiningTime, get
 const grid = ids => ids.map(id => id ? stack(id) : null);
 
 test('block IDs, tiles, item metadata and mining coverage', () => {
-  for (let id = 1; id <= 23; id++) {
+  for (let id = 1; id <= 27; id++) {
     const def = getItemDef(id);
     assert.equal(def.isBlock, true);
     assert.equal(def.tile, game.blocks[id]?.side ?? null);
@@ -26,7 +26,7 @@ test('block IDs, tiles, item metadata and mining coverage', () => {
     assert.equal(def.id, id);
     assert.equal(def.key, key);
     assert.ok(def.name && 'tile' in def);
-    assert.equal(def.isBlock, id <= 23);
+    assert.equal(def.isBlock, id <= 27);
     assert.equal(def.maxStack, id >= 140 ? 1 : 64);
   }
 });

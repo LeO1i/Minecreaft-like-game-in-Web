@@ -52,7 +52,7 @@ test('procedural atlas paints all block and item slots before images load', () =
   const document = { createElement: () => ({ getContext: () => ctx }) };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../js/renderer.js'),'utf8'), { window, document });
   window.VoxelCraft.createAtlas();
-  assert.deepEqual([...tiles].filter(i=>i<240), [...range(0,29), ...range(64,34)]);
+  assert.deepEqual([...tiles].filter(i=>i<240), [...range(0,33), ...range(64,58)]);
 });
 
 test('stalled CDN requests fall back to local images after four seconds', async () => {

@@ -24,6 +24,10 @@
     { name:'Crafting Table', solid:true, top:23, side:24, bottom:11 },
     { name:'Furnace', solid:true, top:26, side:27, bottom:26 }
   );
+  ['Copper','Lapis','Redstone','Emerald'].forEach((ore,i)=>{
+    const tile=29+i;
+    blocks.push({name:ore+' Ore',solid:true,top:tile,side:tile,bottom:tile});
+  });
   blocks.forEach((b,i) => game[b.name.toUpperCase().replace(/ /g, '_')] = i);
   Object.assign(blocks[LAVA], { solid:false, liquid:'lava', maxLevel:3, emissive:true });
   blocks[game.GLASS].translucent = blocks[game.GLOWSTONE].emissive = blocks[BEDROCK].unbreakable = true;
@@ -150,18 +154,44 @@
             else if (y === height) block = shore ? SAND : height>=26 ? game.SNOW : height>=22 && pool<.008 ? LAVA : GRASS;
             else if (y >= height - 3) block = shore ? SAND : DIRT;
             else {
+              // Keep the original vein cores stable for existing seeds.
               const r = sample(Math.floor(wx/2),Math.floor(wz/2),this.seed ^ Math.imul(Math.floor(y/2),9473));
               if (pool>.96 && y===3+Math.floor((pool-.96)*125)) block=LAVA;
               else if (r<.012 && y<=10) block=game.DIAMOND_ORE;
               else if (r<.035 && y<=14) block=game.GOLD_ORE;
               else if (r<.08 && y<=22) block=game.IRON_ORE;
               else if (r<.15 && y<=28) block=game.COAL_ORE;
+              else if (r<.207 && y<=26) block=game.COPPER_ORE;
+              else if (r<.226 && y<=18) block=game.LAPIS_ORE;
+              else if (r<.257 && y<=14) block=game.REDSTONE_ORE;
+              else if (r>=.257 && r<.261 && y<=24) block=game.EMERALD_ORE;
               else if (r>.95) block=game.GRAVEL;
             }
             data[index(x, y, z)] = block;
           }
         }
       }
+      // Grow short, irregular horizontal branches into stone only. Staying on the
+      // core's level preserves the depth limits, including next to lava pockets.
+      const branches=[];
+      for (let y=1;y<=28;y++) for (let z=0;z<SIZE;z+=2) for (let x=0;x<SIZE;x+=2) {
+        const ore=data[index(x,y,z)];
+        if (!(ore>=game.COAL_ORE && ore<=game.DIAMOND_ORE || ore>=game.COPPER_ORE && ore<=game.REDSTONE_ORE)) continue;
+        const r=sample(startX+x,startZ+z,this.seed^Math.imul(y,571));
+        const [dx,,dz]=sides[Math.floor(r*4)];
+        let px=x+(dx>0?1:0), pz=z+(dz>0?1:0);
+        if (data[index(px,y,pz)]!==ore) continue;
+        const length=1+Math.floor(r*12)%3;
+        for (let n=0;n<length;n++) {
+          px+=dx; pz+=dz;
+          if (px<0 || pz<0 || px>=SIZE || pz>=SIZE) break;
+          const i=index(px,y,pz);
+          if (data[i]!==STONE) break;
+          branches.push(i,ore);
+        }
+      }
+      // Apply together so a branch never seeds another branch in the same pass.
+      for (let i=0;i<branches.length;i+=2) data[branches[i]]=branches[i+1];
       const trunks = [];
       const writeTreeBlock = (x, y, z, block) => {
         if (x < 0 || z < 0 || x >= SIZE || z >= SIZE) return;

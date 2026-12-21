@@ -100,19 +100,23 @@
       this.grounded = false;
       this.accumulator = 0;
       this.hp=this.maxHp=20;
+      this.armor=Array(4).fill(null);
       this.air=this.maxAir=10;
       this.flash=this.fallDistance=this.lavaTime=this.drownTime=this.healDelay=0;
       this.hunger=game.Hunger?.createState() ?? {hunger:20,saturation:5,exhaustion:0,regenTimer:0,starveTimer:0};
       this.attackCooldown=this.swingTimer=this.vx=this.vz=0;
       this.sprinting=false;
+      this.walkPhase=0;
+      this.walkBob=0;
       this.cause='';
     }
 
-    respawn(world) { Object.assign(this,new Player(world.spawn())); }
+    respawn(world) { Object.assign(this,new Player(world.spawn()),{armor:this.armor}); }
 
     hurt(amount,cause) {
       if (!this.hp || amount<=0) return;
-      this.hp=Math.max(0,this.hp-amount);
+      const {damage}=game.applyArmorDamage(this.armor,amount,cause);
+      this.hp=Math.max(0,Math.round((this.hp-damage)*1e8)/1e8);
       this.flash=.22;
       this.healDelay=1;
       this.hunger.regenTimer=0;
@@ -220,6 +224,9 @@
       }
       const blocked = moveAxis(world, this.position, 1, this.verticalSpeed * STEP);
       this.grounded = blocked && this.verticalSpeed < 0;
+      const walking = moving && this.grounded && !swimming && (x !== this.position[0] || z !== this.position[2]);
+      if (walking) this.walkPhase += STEP * (this.sprinting ? 13 : 9);
+      this.walkBob += (Number(walking) - this.walkBob) * STEP * 12;
       if (blocked) this.verticalSpeed = 0;
       this.vitals(world,y-this.position[1],moving,jumped);
     }
