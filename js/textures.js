@@ -38,19 +38,23 @@
     return ITEM_TILE_BY_ID[id] ?? game.blocks?.[id]?.top ?? blockTops[id];
   }
 
-  function image(url) {
+  function image(url, timeout) {
     return new Promise((resolve, reject) => {
       const img = new Image();
+      const timer = timeout && setTimeout(() => {
+        img.onload = img.onerror = null;
+        reject(new Error('Texture request timed out'));
+      }, timeout);
       img.crossOrigin = 'anonymous';
-      img.onload = () => resolve(img);
-      img.onerror = reject;
+      img.onload = () => { if (timer) clearTimeout(timer); resolve(img); };
+      img.onerror = error => { if (timer) clearTimeout(timer); reject(error); };
       img.src = url;
     });
   }
 
   async function load(path) {
     if (CDN_BASE) {
-      try { return await image(CDN_BASE + path); }
+      try { return await image(CDN_BASE + path, 4000); }
       catch { /* Use the bundled tile when the configured pack is unavailable. */ }
     }
     return image(LOCAL_BASE + path);

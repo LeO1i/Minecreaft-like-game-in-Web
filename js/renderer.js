@@ -79,6 +79,45 @@
     return { opaque, water };
   }
 
+  function seedItemIcons(ctx) {
+    // Seven rows of two-pixel squares, centered in each tile. + marks a highlight.
+    const ingot='......./......./..++++./.+####+/######./#####../.......';
+    const meat='......./...###./..#+###/.##++##/#####+./.##+.../.......';
+    const chop='......./..####./.##++##/.##++##/..####./.++..../++.....';
+    const leg='....##./...####/..#+###/..####./..+..../++...../.+.....';
+    const icons=[
+      ['#bc8046','......#/.....#./....#../...#.../..#..../.#...../#......'],
+      ['#373439','......./..###../.#+###./#######/######./.####../.......'],
+      ['#adb9c5',ingot], ['#efb625',ingot],
+      ['#24cfc1','..+++../.+##+#./+#####+/.####+./..##+../...#.../.......'],
+      ['#cfcac0','......./.+++++./.+####+/.+#+###/.+####+/.+####./.......'],
+      ['#e7dfc4','.....#./....###/....#../...#.../..#..../###..../.#.....'],
+      ['#eee9de','......./..###../.#...#./.#.##.#/..#..#./.#..#../..##...'],
+      ['#666974','......./......./...#.../..#+#../.####+./#######/.......'],
+      ['#d73532','...#++./...#+../.#####./#+#####/#+#####/.#####./..#.#..','#71b541'],
+      ['#d84d56',meat], ['#874124',meat], ['#fa9c96',chop], ['#bf7345',chop],
+      ['#f4b6a2',leg], ['#ce8135',leg], ['#7e8342',meat,'#b45935'],
+      ['#cd8128','......./....##./..##+##/.#+##+#/#+####./####.../.##....','#ffda84']
+    ];
+    const tools=['.#####./#..+..#/...+.../...+.../...+.../...+.../...+...',
+      '...+##./..#####/...+###/...+..#/...+.../...+.../...+...',
+      '..###../.#####./.#####./..###../...+.../...+.../...+...',
+      '...#.../..###../..###../..###../.+++++./...+.../...+...'];
+    for (const color of ['#e3a767','#84868c','#e1ecf2','#21e6cd']) {
+      for (const shape of tools) icons.push([color,shape,'#99552b']);
+    }
+    icons.forEach(([color,shape,accent='#fff3d9'],i)=>{
+      const tile=64+i;
+      shape.split('/').forEach((row,y)=>{
+        for (let x=0;x<row.length;x++) {
+          if (row[x]==='.') continue;
+          ctx.fillStyle=row[x]==='+'?accent:color;
+          ctx.fillRect(tile%COLS*TILE+1+2*x,Math.floor(tile/COLS)*TILE+1+2*y,2,2);
+        }
+      });
+    });
+  }
+
   function createAtlas() {
     const canvas = document.createElement('canvas');
     canvas.width = ATLAS;
@@ -124,6 +163,7 @@
         }
       }
     }
+    seedItemIcons(ctx);
     palette.forEach((color,i)=>{ctx.fillStyle=color; ctx.fillRect(i,ATLAS-1,1,1);});
     return canvas;
   }
@@ -441,9 +481,9 @@
       this.drawDynamic(vertices);
     }
 
-    drawWeather(weather,eye,time=0) {
+    drawWeather(weather,eye,time=0,world) {
       if (!(weather?.intensity>.05)) return;
-      const gl=this.gl, rain=weather.getParticles(eye,420,12,14,time);
+      const gl=this.gl, rain=weather.getParticles(eye,420,12,14,time,world);
       const points=new Float32Array(rain.length*6);
       rain.forEach(({x,y,z,length},i)=>points.set([x,y,z,x+.045,y+length,z],i*6));
       gl.useProgram(this.lineProgram);
@@ -503,7 +543,7 @@
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
       for (let i = 0; i * MAX_QUADS < this.waterFaces.length; i++) this.drawBatch(this.waterBuffers[i]);
-      if (!underwater) this.drawWeather(extras.weather,eye,extras.time);
+      if (!underwater) this.drawWeather(extras.weather,eye,extras.time,world);
       gl.depthMask(true);
       gl.enable(gl.CULL_FACE);
       gl.disable(gl.BLEND);
@@ -523,5 +563,5 @@
     }
   }
 
-  Object.assign(game, { buildMesh, Renderer });
+  Object.assign(game, { buildMesh, Renderer, createAtlas });
 })();

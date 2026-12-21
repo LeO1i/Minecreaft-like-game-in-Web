@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const script = fs.readFileSync(path.join(__dirname, '../js/textures.js'), 'utf8');
 function setup(globals = {}) {
   const window = globals.window || { VoxelCraft: {} };
-  vm.runInNewContext(script, { window, ...globals });
+  vm.runInNewContext(script, { window, setTimeout, clearTimeout, ...globals });
   return window.VoxelCraft.Textures;
 }
 const textures = setup();
@@ -40,6 +40,36 @@ test('block faces and inventory IDs occupy distinct slots below the mob palette'
 test('loading without Image requires no canvas or DOM', async () => {
   const result = await textures.loadOfficialAtlas(null);
   assert.deepEqual({ ...result }, { loaded: 0, failed: 0, total: 63 });
+});
+
+test('procedural atlas paints all block and item slots before images load', () => {
+  const tiles = new Set();
+  const ctx = { fillRect(x,y,w,h) {
+    assert.ok(x % 16 + w <= 16 && y % 16 + h <= 16);
+    tiles.add(Math.floor(y/16)*16 + Math.floor(x/16));
+  } };
+  const window = { VoxelCraft: {} };
+  const document = { createElement: () => ({ getContext: () => ctx }) };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../js/renderer.js'),'utf8'), { window, document });
+  window.VoxelCraft.createAtlas();
+  assert.deepEqual([...tiles].filter(i=>i<240), [...range(0,29), ...range(64,34)]);
+});
+
+test('stalled CDN requests fall back to local images after four seconds', async () => {
+  const requests = [];
+  class Image {
+    set src(url) {
+      requests.push(url);
+      if (url.startsWith('assets/')) this.onerror();
+    }
+  }
+  const canvas = { getContext: () => ({}) };
+  const api = setup({ Image, document: { createElement: () => canvas },
+    window: { VoxelCraft: { textureCdnBase: 'https://textures.example/' } },
+    setTimeout(fn, ms) { assert.equal(ms,4000); queueMicrotask(fn); return 1; } });
+  assert.equal((await api.loadOfficialAtlas(canvas)).failed,63);
+  assert.equal(requests.length,128);
+  assert.deepEqual(requests.slice(64),requests.slice(0,64).map(url=>url.replace(api.CDN_BASE,api.LOCAL_BASE)));
 });
 
 test('browser loading retries missing images, preserves failed slots and crops both fluids', async () => {

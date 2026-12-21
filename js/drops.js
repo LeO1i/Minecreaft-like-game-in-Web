@@ -40,6 +40,18 @@
       return drop;
     }
 
+    withinReach(d, [x, y, z], radius) {
+      const range = distance(d, x, y + 0.9, z);
+      if (range > radius) return false;
+      const steps = Math.max(2, Math.ceil((range + 0.2) * 8));
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps;
+        if (this.world.isSolid(Math.floor(d.x + t * (x - d.x)),
+          Math.floor(d.y + 0.2 + t * (y + 0.7 - d.y)), Math.floor(d.z + t * (z - d.z)))) return false;
+      }
+      return true;
+    }
+
     move(d, dt, playerPos) {
       const world = this.world;
       // Unloaded chunks act as solid walls for players, not floors for resting loot.
@@ -49,14 +61,12 @@
       else d.vy = Math.max(-30, d.vy - GRAVITY * dt);
 
       let dx = d.vx * dt, dy = d.vy * dt, dz = d.vz * dt;
-      if (playerPos) {
+      if (playerPos && this.withinReach(d, playerPos, MAGNET_RADIUS)) {
         const x = playerPos[0], y = playerPos[1] + 0.9, z = playerPos[2];
-        if (distance(d, x, y, z) <= MAGNET_RADIUS) {
-          const pull = 1 - Math.exp(-8 * dt);
-          dx += (x - d.x) * pull;
-          dy += (y - d.y) * pull;
-          dz += (z - d.z) * pull;
-        }
+        const pull = 1 - Math.exp(-8 * dt);
+        dx += (x - d.x) * pull;
+        dy += (y - d.y) * pull;
+        dz += (z - d.z) * pull;
       }
 
       const y = Math.floor(d.y);
@@ -113,7 +123,7 @@
           }
         }
         if (!playerPos || !onPickup || d.pickupDelay > 0 ||
-            distance(d, playerPos[0], playerPos[1] + 0.9, playerPos[2]) > PICKUP_RADIUS) continue;
+            !this.withinReach(d, playerPos, PICKUP_RADIUS)) continue;
         const remaining = onPickup(d);
         if (remaining === true || remaining === 0) drops.splice(i--, 1);
         else if (Number.isSafeInteger(remaining) && remaining > 0) d.count = Math.min(d.count, remaining);

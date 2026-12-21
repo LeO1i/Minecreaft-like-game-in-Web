@@ -611,7 +611,8 @@ test('weather drives renderer sky, light, rain and fog with underwater override'
     {get:(obj,k)=>obj[k]??(()=>{})});
   const renderer=Object.assign(Object.create(V.Renderer.prototype),{gl,canvas:{clientWidth:800,clientHeight:600},
     uniforms:{Sky:'sky',Fog:'fog',Light:'light'},attributes:[],waterFaces:[],waterSources:[]});
-  const draw=liquid=>renderer.draw(new V.World('storm'),[0,2,0],0,0,null,liquid,[],{weather,time:1});
+  const world=flat();
+  const draw=liquid=>renderer.draw(world,[8,2,8],0,0,null,liquid,[],{weather,time:1});
   draw(0);
   const a=weather.getAtmosphere();
   assert.deepEqual(values.clear,[...a.sky,1]);
@@ -619,7 +620,9 @@ test('weather drives renderer sky, light, rain and fog with underwater override'
   assert.deepEqual(values.fog,[a.fogNear,a.fogFar]);
   assert.equal(values.light,a.lightScale);
   assert(values.rain>0);
-  values.rain=0;
+  for (let x=0;x<16;x++) for (let z=0;z<16;z++) world.setBlock(x,10,z,V.STONE);
+  draw(0);
+  assert.equal(values.rain,0);
   draw(V.WATER);
   assert.deepEqual(values.fog,[1,19]);
   assert.equal(values.rain,0);
@@ -719,6 +722,41 @@ test('two stale tabs merge different seeds, metadata and deletes under one readw
   const final=await open();
   assert.equal(final.load('A'),null);
   assert(final.load('B') && final.load('D'));
+});
+
+test('stale inventories cannot replace a newer save or revive a reset seed',async()=>{
+  const SQL=await initSqlJs(), backend=indexedBackend(), local=memoryLocal();
+  const open=()=>V.SqliteStorage.connect(SQL,backend,new V.GameStorage(local.backend));
+  const seed='inventory', a=await open();
+  const inventory=count=>[V.createStack(V.ITEMS.BREAD,count)];
+  assert((await a.save({seed,inventory:inventory(1)})).ok);
+  const b=await open(), old=b.load(seed), fallback=local.load(seed);
+  assert((await a.save({seed,inventory:inventory(3)})).ok);
+  const stale={...old,savedAt:Date.now()+1000};
+  assert.equal((await b.save(stale)).reason,'stale');
+  assert.equal((await open()).load(seed).inventory[0].count,3);
+  assert(await a.clear(seed));
+  assert.equal(local.save({...fallback,savedAt:stale.savedAt}).reason,'stale');
+  assert.equal((await b.save(stale)).reason,'stale');
+  local.mirror(seed,old);
+  const fresh=await open();
+  assert.equal(fresh.load(seed),null);
+  assert.deepEqual(fresh.rows('SELECT value FROM meta WHERE key=?','survival:'+seed),[]);
+  assert((await fresh.save({seed,inventory:inventory(2)})).ok);
+  assert.equal((await open()).load(seed).inventory[0].count,2);
+});
+
+test('a deletion wins a timestamp tie and purges leftover survival metadata on reopen',async()=>{
+  const SQL=await initSqlJs(), backend=indexedBackend(), local=memoryLocal();
+  const db=await V.SqliteStorage.connect(SQL,backend,local);
+  const seed='tied', key='survival:'+seed;
+  const {savedAt}=await db.save({seed,inventory:[V.createStack(V.ITEMS.BREAD,1)]});
+  assert.equal(db.rows('SELECT value FROM meta WHERE key=?',key).length,1);
+  await db.commit(copy=>copy.db.run('INSERT INTO meta VALUES (?,?)',['deleted:'+seed,String(savedAt)]));
+  const fresh=await V.SqliteStorage.connect(SQL,backend,local);
+  assert.equal(fresh.load(seed),null);
+  assert.deepEqual(fresh.rows('SELECT value FROM meta WHERE key=?',key),[]);
+  assert.equal((await fresh.save({seed,savedAt,inventory:[]})).reason,'stale');
 });
 
 test('SQLite and fallback reconcile newer saves and reset tombstones in either direction',async()=>{
@@ -835,7 +873,7 @@ async function menu({store,fetch}={}) {
   function element() {
     return {dataset:{},style:{setProperty(){}},children:[],append(...nodes){this.children.push(...nodes);},
       set textContent(value){this.text=value;this.children=[];},get textContent(){return this.text;},
-      setAttribute(){},querySelector(){},
+      setAttribute(){},querySelector(){},focus(){document.activeElement=this;},
       addEventListener(type,callback){ this[type]=callback; }};
   }
   function get(id) {
@@ -847,6 +885,9 @@ async function menu({store,fetch}={}) {
   const document={createElement:element,getElementById:get,querySelector:q=>get(q.slice(1)),
     addEventListener(type,fn){this[type]=fn;},exitPointerLock(){this.pointerLockElement=null;this.pointerlockchange();}};
   get('picker').hidden=true;
+  const controls=()=>['belt','backpack','grid','output','choices'].flatMap(id=>get(id).children);
+  get('picker').contains=node=>controls().includes(node);
+  get('picker').querySelector=selector=>controls().find(b=>selector===`[data-focus-key="${b.dataset.focusKey}"]`);
   get('game-canvas').requestPointerLock=()=>{document.pointerLockElement=get('game-canvas');document.pointerlockchange();};
   get.document=document;
   const context=vm.createContext({window,document,location:{search:'?seed=A'},URLSearchParams,
@@ -857,6 +898,19 @@ async function menu({store,fetch}={}) {
   await run('main');
   return get;
 }
+
+test('inventory and crafting redraws restore keyboard focus to the same slot',async()=>{
+  const get=await menu({store:memoryLocal()});
+  get('play').click();
+  get.document.keydown({code:'KeyE'});
+  for (const [id,index] of [['belt',2],['grid',1],['backpack',4]]) {
+    const before=get(id).children[index];
+    before.focus();
+    before.onclick();
+    assert.notEqual(before,get(id).children[index]);
+    assert.equal(get.document.activeElement,get(id).children[index]);
+  }
+});
 
 test('game controls mine, craft, place and use stations, eat, drop and save',async()=>{
   const store=memoryLocal(),world=new V.World('A'),I=V.ITEMS;

@@ -72,10 +72,10 @@
     }
 
     // The renderer borrows this array and its streaks until the next call.
-    getParticles(eye, count = 180, radius = 14, height = 14, time = 0) {
+    getParticles(eye, count = 180, radius = 14, height = 14, time = 0, world) {
       const size = this.intensity > 0.05 && Number.isFinite(count) && height > 0
         ? Math.max(0, Math.floor(count * this.intensity)) : 0;
-      this.particles.length = size;
+      this.particles.length = 0;
       for (let i = 0; i < size; i++) {
         // Stable points on a disk, with independently wrapped vertical phases.
         const seed = i + 1;
@@ -86,7 +86,13 @@
         p.z = eye[2] + r * Math.sin(angle);
         p.y = eye[1] + height * (fraction(seed * 0.569840296 - time * 12 / height) - 0.5);
         p.length = 0.32 + 0.36 * fraction(seed * 0.414213562);
-        this.particles[i] = p;
+        if (world) {
+          const x = Math.floor(p.x), z = Math.floor(p.z);
+          let y = Math.floor(p.y);
+          while (y < game.HEIGHT && !world.isSolid(x, y, z)) y++;
+          if (y < game.HEIGHT) continue;
+        }
+        this.particles.push(p);
       }
       return this.particles;
     }

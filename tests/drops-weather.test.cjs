@@ -83,6 +83,18 @@ test('magnet waits for delay, attracts within range and honors all pickup result
   assert.equal(m.drops.length, 0);
 });
 
+test('a wall blocks attraction and pickup until removed', () => {
+  const m = new DropManager({ ...ground, isSolid: (x,y) => x === 1 || y === 0 });
+  const d = m.spawn(1, 1, 2.2, 1.15, 0, { ...still, pickupDelay: 0 });
+  const player = [0.9, 1, 0];
+  m.update(player, 0.1, assert.fail);
+  close(d.x, 2.2);
+  close(d.y, 1.15);
+  m.world = ground;
+  m.update(player, 0, () => true);
+  assert.equal(m.drops.length, 0);
+});
+
 test('a single frame covering the delay does not pull the drop early', () => {
   const m = new DropManager(ground);
   const d = m.spawn(1, 1, 2.4, 1.15, 0, still);
@@ -177,6 +189,15 @@ test('storms darken sky, shorten fog distances and flash only above half intensi
   close(w.lightningFlash, 0.72);
   w.update(1);
   assert.equal(w.lightningFlash, 0);
+});
+
+test('rain stays above a roof and continues in exposed columns', () => {
+  const w = new WeatherSystem({ intensity: 1 });
+  const args = [[0, 10, 0], 100, 5, 8, 0];
+  const exposed = w.getParticles(...args).filter(p => p.x >= 0 || p.y >= 11);
+  assert.ok(exposed.length > 0 && exposed.length < 100);
+  assert.deepEqual(w.getParticles(...args, { isSolid: (x,y) => x < 0 && y === 10 }), exposed);
+  assert.deepEqual(w.getParticles(...args, { isSolid: (_,y) => y === game.HEIGHT - 1 }), []);
 });
 
 test('rain streaks are deterministic, bounded, falling and reused across frames', () => {

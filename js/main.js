@@ -245,7 +245,8 @@
     }
     state.markDirty();
     if (!beforeSwitch) {
-      showStatus(result.reason === 'quota'
+      if (result.reason === 'stale') showStatus('This world changed in another tab. Reload before saving.');
+      else showStatus(result.reason === 'quota'
         ? 'Could not save: browser storage quota exceeded.'
         : 'Could not save world state.');
     }
@@ -340,6 +341,16 @@
   }
 
   function renderPicker() {
+    const active=document.activeElement;
+    const key=active && picker.contains(active) && active.dataset.focusKey;
+    populatePicker();
+    if (key) {
+      const next=picker.querySelector(`[data-focus-key="${key}"]`);
+      (next && !next.disabled ? next : byId('close-picker')).focus({preventScroll:true});
+    }
+  }
+
+  function populatePicker() {
     const inv=state.inventory, furnace=station===I.FURNACE, size=station===I.CRAFTING_TABLE?3:2;
     byId('station').textContent=getItemDef(station)?.name??'Survival inventory';
     byId('instructions').textContent='Select a stack, then click a slot to swap or a grid cell to add one. Click a filled cell to clear it.';
@@ -349,6 +360,7 @@
       const b=document.createElement('button');
       paint(b,stack,number);
       b.onclick=action;
+      b.dataset.focusKey=`${parent}-${byId(parent).children.length}`;
       byId(parent).append(b);
       return b;
     };
@@ -388,6 +400,7 @@
     for (const {ingredients,result} of recipes) {
       const b=document.createElement('button');
       b.className='secondary';
+      b.dataset.focusKey=`recipe-${result.id}`;
       b.textContent=`${result.count} × ${getItemDef(result.id).name}`;
       b.title=Array.from(ingredients,([id,n])=>`${n} × ${getItemDef(id).name}`).join(', ');
       b.onclick=()=>{

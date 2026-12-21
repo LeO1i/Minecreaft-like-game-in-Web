@@ -134,9 +134,25 @@
     };
   }
 
+  // A deletion wins ties with a save. Keep the version seen by the player
+  // separate from database refreshes caused by operations on other seeds.
+  function revision(record) {
+    return record?.savedAt || -(record?.deletedAt || 0);
+  }
+
+  function latestRevision(a, b) {
+    if (Math.abs(a) === Math.abs(b)) return Math.min(a,b);
+    return Math.abs(a) > Math.abs(b) ? a : b;
+  }
+
+  function staleSave(savedAt, seen, latest) {
+    return seen !== latest || savedAt < Math.abs(latest) || savedAt === -latest && latest < 0;
+  }
+
   class GameStorage {
     constructor(backend) {
       this.backend = getBackend(backend);
+      this.seen = new Map();
     }
 
     isAvailable() {
@@ -176,8 +192,11 @@
       const clean = sanitizeSnapshot({ ...snapshot, version: VERSION }, snapshot?.seed);
       if (!clean) return { ok: false, reason: 'invalid' };
       try {
-        clean.savedAt = Math.max(clean.savedAt, this.timestamp(clean.seed) + 1);
+        const current = revision(this.record(clean.seed));
+        if (staleSave(snapshot?.savedAt, this.seen.get(clean.seed) ?? current, current)) return {ok:false,reason:'stale'};
+        clean.savedAt = Math.max(clean.savedAt, Math.abs(current) + 1);
         this.backend.setItem(storageKey(clean.seed), JSON.stringify(clean));
+        this.seen.set(clean.seed, clean.savedAt);
         this.backend.setItem(LAST_SEED_KEY, clean.seed);
         return { ok: true, savedAt: clean.savedAt };
       } catch (error) {
@@ -204,6 +223,7 @@
 
     load(seed) {
       const record = this.record(seed);
+      this.seen.set(normalizeSeed(seed), revision(record));
       return record?.savedAt ? record : null;
     }
 
@@ -222,7 +242,10 @@
 
     clear(seed) {
       if (!this.backend) return false;
-      return this.mirror(seed, { deletedAt: Math.max(Date.now(), this.timestamp(seed) + 1) });
+      const deletedAt = Math.max(Date.now(), this.timestamp(seed) + 1);
+      if (!this.mirror(seed, {deletedAt})) return false;
+      this.seen.set(normalizeSeed(seed), -deletedAt);
+      return true;
     }
   }
 
@@ -253,7 +276,13 @@
     static async connect(SQL, backend, legacy) {
       const storage = new SqliteStorage(new SQL.Database(), undefined, legacy);
       storage.backend = backend;
-      await storage.commit(() => {});
+      await storage.commit(copy => {
+        // Discard orphaned inventory from older databases, including tied deletions.
+        copy.db.run(`DELETE FROM meta WHERE key GLOB 'survival:*' AND NOT EXISTS (
+          SELECT 1 FROM worlds w LEFT JOIN meta d ON d.key = 'deleted:' || w.seed
+          WHERE w.seed = substr(meta.key, 10) AND w.saved_at > COALESCE(CAST(d.value AS INTEGER), 0)
+        )`);
+      });
       return storage;
     }
 
@@ -304,6 +333,7 @@
       this.write=write;
       this.legacy=legacy;
       this.pending=Promise.resolve();
+      this.seen=new Map();
       db.run(`CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         INSERT OR IGNORE INTO meta VALUES ('schema_version','1');
         CREATE TABLE IF NOT EXISTS worlds(seed TEXT PRIMARY KEY,saved_at INTEGER NOT NULL,play_seconds REAL NOT NULL,
@@ -347,8 +377,8 @@
     }
     record(seed){
       const row=this.rows('SELECT * FROM worlds WHERE seed=?',seed)[0];
-      if (!row) {
-        const deletedAt = Number(this.rows('SELECT value FROM meta WHERE key=?','deleted:'+seed)[0]?.[0]);
+      const deletedAt = Number(this.rows('SELECT value FROM meta WHERE key=?','deleted:'+seed)[0]?.[0]);
+      if (!row || deletedAt >= row[1]) {
         return deletedAt ? {deletedAt} : null;
       }
       const [,savedAt,playSeconds,selected,json,x,y,z,yaw,pitch,hp]=row;
@@ -364,25 +394,30 @@
         inventory:extra?.inventory,weather:extra?.weather,drops:extra?.drops,
         player:{...extra?.vitals,position:[x,y,z],yaw,pitch,hp}},seed);
     }
+    revision(seed) {
+      const saved = this.rows('SELECT saved_at FROM worlds WHERE seed=?',seed)[0]?.[0] || 0;
+      const deleted = Number(this.rows('SELECT value FROM meta WHERE key=?','deleted:'+seed)[0]?.[0]) || 0;
+      return latestRevision(saved,-deleted);
+    }
     timestamp(seed) {
-      return this.rows('SELECT saved_at FROM worlds WHERE seed=?',seed)[0]?.[0]
-        || Number(this.rows('SELECT value FROM meta WHERE key=?','deleted:'+seed)[0]?.[0]) || 0;
+      return Math.abs(this.revision(seed));
     }
 
     load(seed) {
       seed = normalizeSeed(seed);
       let current = this.record(seed);
       const local = this.legacy.record(seed);
-      const localTime = local?.savedAt || local?.deletedAt || 0;
-      const sqlTime = current?.savedAt || current?.deletedAt || 0;
-      if (localTime > sqlTime || (localTime === sqlTime && local?.deletedAt && current?.savedAt)) {
+      const sql = revision(current), fallbackVersion = revision(local);
+      if (latestRevision(sql,fallbackVersion) !== sql) {
         current = local;
         // Recheck after acquiring the write lock: another tab may have saved since load.
         this.commit(copy => {
-          const latest = copy.timestamp(seed);
-          if (localTime > latest || (local.deletedAt && localTime === latest)) copy.replace(seed, local);
+          const fallback = this.legacy.record(seed);
+          const latest = copy.revision(seed);
+          if (fallback && latestRevision(latest,revision(fallback)) !== latest) copy.replace(seed, fallback);
         });
-      } else if (sqlTime > localTime || (current?.deletedAt && local?.savedAt)) this.legacy.mirror(seed, current);
+      } else if (sql !== fallbackVersion) this.legacy.mirror(seed, current);
+      this.seen.set(seed,revision(current));
       return current?.savedAt ? current : null;
     }
 
@@ -396,8 +431,10 @@
       this.db.run('DELETE FROM meta WHERE key=?',['deleted:'+seed]);
       const p = s.player;
       const vitals=p?.hunger!=null ? game.Hunger.createState(p) : undefined;
-      this.db.run('INSERT INTO meta VALUES (?,?)',['survival:'+seed,
-        JSON.stringify({inventory:s.inventory,weather:s.weather,drops:s.drops,vitals})]);
+      if (s.inventory || s.weather || s.drops || vitals) {
+        this.db.run('INSERT INTO meta VALUES (?,?)',['survival:'+seed,
+          JSON.stringify({inventory:s.inventory,weather:s.weather,drops:s.drops,vitals})]);
+      }
       this.db.run('INSERT INTO worlds VALUES (?,?,?,?,?,?,?,?,?,?,?)',[seed,s.savedAt,s.playSeconds,s.selected,JSON.stringify(s.hotbar),
         ...(p?.position||[null,null,null]),p?.yaw??null,p?.pitch??null,p?.hp??20]);
       const stmt=this.db.prepare('INSERT OR REPLACE INTO block_edits VALUES (?,?,?,?,?)');
@@ -407,13 +444,21 @@
       for (const e of s.entities) this.db.run('INSERT INTO world_entities VALUES (?,?,?,?,?,?,?,?)',[seed,e.id,e.species,e.x,e.y,e.z,e.yaw,e.hp]);
     }
 
-    async writeRecord(seed, record, field) {
-      await this.commit(copy => {
-        record[field] = Math.max(record[field], copy.timestamp(seed)+1, this.legacy.timestamp(seed)+1);
+    async writeRecord(seed, record, field, savedAt) {
+      if (!this.seen.has(seed)) this.seen.set(seed,this.revision(seed));
+      const written = await this.commit(copy => {
+        const latest = latestRevision(copy.revision(seed),revision(this.legacy.record(seed)));
+        if (record.savedAt && staleSave(savedAt,this.seen.get(seed),latest)) return false;
+        record[field] = Math.max(record[field], Math.abs(latest)+1);
         copy.replace(seed,record);
         if (record.savedAt) copy.db.run('INSERT OR REPLACE INTO meta VALUES (?,?)',['last_seed',seed]);
+        return true;
       });
-      if (this.legacy.timestamp(seed) <= record[field]) this.legacy.mirror(seed,record);
+      if (!written) return false;
+      this.seen.set(seed,revision(record));
+      const local = revision(this.legacy.record(seed));
+      if (latestRevision(local,revision(record)) !== local) this.legacy.mirror(seed,record);
+      return true;
     }
 
     async clear(seed) {
@@ -426,7 +471,7 @@
     async save(snapshot) {
       try {
         const s = sanitizeSnapshot({...snapshot,version:VERSION},snapshot.seed);
-        await this.writeRecord(s.seed,s,'savedAt');
+        if (!await this.writeRecord(s.seed,s,'savedAt',snapshot.savedAt)) return {ok:false,reason:'stale'};
         this.legacy.setLastSeed(s.seed);
         return {ok:true,savedAt:s.savedAt};
       } catch(error) { return {ok:false,error}; }
