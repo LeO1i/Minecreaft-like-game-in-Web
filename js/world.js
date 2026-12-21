@@ -20,7 +20,11 @@
     const tile = blocks.length + 1;
     blocks.push({ name, solid: true, top: tile, side: tile, bottom: tile });
   }
-  blocks.forEach((b,i) => game[b.name.toUpperCase().replace(' ', '_')] = i);
+  blocks.push(
+    { name:'Crafting Table', solid:true, top:23, side:24, bottom:11 },
+    { name:'Furnace', solid:true, top:26, side:27, bottom:26 }
+  );
+  blocks.forEach((b,i) => game[b.name.toUpperCase().replace(/ /g, '_')] = i);
   Object.assign(blocks[LAVA], { solid:false, liquid:'lava', maxLevel:3, emissive:true });
   blocks[game.GLASS].translucent = blocks[game.GLOWSTONE].emissive = blocks[BEDROCK].unbreakable = true;
   const sides = [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];

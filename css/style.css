@@ -130,11 +130,29 @@ h1 span { color: var(--leaf); }
 #hearts { background:linear-gradient(to right,#ff4148 var(--hp),#493335 var(--hp)); color:transparent; background-clip:text; -webkit-background-clip:text; }
 #air { color:#9ce8ff; }
 #death { background:#580d0d99; text-align:center; }
-#picker .menu { width:min(100%,710px); padding:20px; }
+#picker .menu { width:min(100%,610px); padding:clamp(8px,3vw,22px); }
 #picker h2 { margin:0; }
-#choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(86px,1fr)); gap:6px; margin-bottom:16px; }
-#choices button { display:grid; justify-items:center; gap:5px; padding:8px 2px; font-size:11px; }
-#choices canvas { image-rendering:pixelated; }
+#picker header,.workbench {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+#picker p,#picker h3,#picker aside {font-size:.82rem;margin:8px 0}
+#picker h3,#craft-note,#recipe-title {color:var(--leaf)}
+.pack,#grid {display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:3px}
+#grid {grid-template-columns:repeat(var(--cols),min(10vw,50px))}
+#picker .slot {cursor:pointer;width:100%;height:auto;aspect-ratio:1}
+#picker .slot:hover {border-color:white}
+#output {width:min(11vw,54px)}
+#output .slot {background:#405535;border-color:var(--leaf)}
+#picker aside {flex:1 1 190px}
+#choices {display:grid;gap:3px;margin-top:4px;max-height:135px;overflow:auto}
+#choices button {text-align:left}
+.slot b {position:absolute;bottom:1px;right:2px;font:bold 12px monospace;text-shadow:1px 1px 2px black}
+.slot meter {position:absolute;bottom:1px;width:80%;height:8px}
+#weather-status {position:absolute;top:16px;right:16px;text-transform:capitalize}
+#air {position:absolute;bottom:100%;right:0}
+#hunger {font-size:min(3.6vw,17px);align-self:center;white-space:nowrap}
+#hunger i {font-style:normal}
+#crosshair progress,#hit {position:absolute;left:50%;transform:translateX(-50%);width:82px;height:6px;top:26px;accent-color:var(--leaf)}
+#cooldown {top:35px;width:54px;accent-color:#fff}
+#hit {top:-30px;text-align:center;color:#ffdc94;white-space:nowrap;font:bold 14px monospace}
 .actions {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -21,12 +21,19 @@
   const loadSeedButton = document.querySelector('#load-seed');
   const seedInput = document.querySelector('#seed-input');
   const keys = new Set();
-  const gameKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space']);
+  const gameKeys = new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft']);
+  const {ITEMS:I,Crafting,getItemDef,createStack,addItemToSlots,consumeFromSlots}=game;
   const slots = [];
   const byId=id=>document.getElementById(id);
   const picker=byId('picker'), death=byId('death');
   const hearts=byId('hearts'), bubbles=byId('air'), flash=byId('flash');
   hearts.textContent='♥'.repeat(10);
+  const drumsticks=Array.from({length:10},()=>{
+    const icon=document.createElement('i');
+    icon.textContent='🍗';
+    byId('hunger').append(icon);
+    return icon;
+  });
   const RADIUS = 3;
   const AUTO_SAVE_DEBOUNCE_MS = 800;
   const AUTO_SAVE_INTERVAL_S = 10;
@@ -56,6 +63,26 @@
   let world;
   let player;
   let animals;
+  let weather,drops,holding=false,mineKey='',progress=0,cooldown=1;
+  let station=0,grid=[],source=null;
+  const held=()=>state.inventory[state.selected-1];
+  function initSurvival(saved) {
+    weather=new game.WeatherSystem(saved?.weather);
+    drops=new game.DropManager(world,saved?.drops);
+    const starter=[[I.WOOD_PICKAXE,1],[I.WOOD_SWORD,1],[I.BREAD,5],[I.PLANKS,16],
+      [I.COBBLESTONE,16],[I.CRAFTING_TABLE,1],[I.GLOWSTONE,4],[I.DIRT,16],[I.WOOD,8]];
+    state.inventory=saved?.inventory ?? Array(36).fill(null);
+    if (!saved?.inventory) {
+      const supplies=saved ? saved.hotbar.map(id=>[id,16]).concat(starter) : starter;
+      supplies.forEach(([id,n],i)=>state.inventory[i]=createStack(id,n));
+    }
+    player.hunger=game.Hunger.createState(saved?.player);
+    stopMining();
+    renderer.onAtlasUpdated=()=>{
+      select(state.selected,false);
+      if (!picker.hidden) renderPicker();
+    };
+  }
   let state;
   let revision = 0;
   let transitioning = false;
@@ -183,6 +210,7 @@
       restored: Boolean(saved)
     });
     if (saved) state.hotbar=saved.hotbar;
+    initSurvival(saved);
     state.subscribe(renderStateUI);
     seedInput.value = cleanSeed;
     revision++;
@@ -206,7 +234,7 @@
     origin.markDirty();
     if (announce) showStatus('Saving…');
     let result;
-    try { result = await storage.save(origin.snapshot(world, player, animals)); }
+    try { result = await storage.save(origin.snapshot(world,player,animals,weather,drops)); }
     catch (error) { result = {ok:false,error}; }
     if (origin !== state || ticket !== revision) return false;
     if (result.ok) {
@@ -217,7 +245,8 @@
     }
     state.markDirty();
     if (!beforeSwitch) {
-      showStatus(result.reason === 'quota'
+      if (result.reason === 'stale') showStatus('This world changed in another tab. Reload before saving.');
+      else showStatus(result.reason === 'quota'
         ? 'Could not save: browser storage quota exceeded.'
         : 'Could not save world state.');
     }
@@ -235,14 +264,39 @@
     }, AUTO_SAVE_DEBOUNCE_MS);
   }
 
+  function paint(slot,stack,number) {
+    slot.textContent='';
+    slot.className='slot';
+    slot.title=getItemDef(stack?.id)?.name??'Empty';
+    slot.setAttribute('aria-label',`${number??''} ${slot.title} ${stack?.count??''}`);
+    if (number) {
+      const label=document.createElement('span');
+      label.textContent=number;
+      slot.append(label);
+    }
+    if (!stack) return;
+    const icon=document.createElement('canvas');
+    icon.width=icon.height=32;
+    renderer.icon(icon,stack.id);
+    slot.append(icon);
+    if (stack.durability!=null) {
+      const bar=document.createElement('meter');
+      bar.max=getItemDef(stack.id).tool.durability;
+      bar.value=stack.durability;
+      slot.title+=` · ${bar.value}/${bar.max}`;
+      slot.append(bar);
+    } else if (stack.count>1) {
+      const count=document.createElement('b');
+      count.textContent=stack.count;
+      slot.append(count);
+    }
+  }
+
   function select(id, markChanged = true) {
-    selectedBlock.textContent = blocks[state.hotbar[id-1]].name;
+    selectedBlock.textContent = getItemDef(state.inventory[id-1]?.id)?.name??'Empty hand';
     slots.forEach((slot, i) => {
-      const b=state.hotbar[i];
+      paint(slot,state.inventory[i],i+1);
       slot.setAttribute('aria-current', String(i + 1 === id));
-      slot.setAttribute('aria-label',`${i+1} ${blocks[b].name}`);
-      slot.title=blocks[b].name;
-      renderer.icon(slot.querySelector('canvas'),b);
     });
     if (state) {
       if (markChanged && state.selected !== id) {
@@ -254,41 +308,126 @@
     }
   }
 
-  function assign(id,slot) {
-    state.hotbar[slot-1]=id;
-    select(slot);
+  function changed() {
+    select(state.selected,false);
     scheduleSave();
   }
+  function openPicker(id=0) {
+    station=id;
+    source=null;
+    grid=Array(id===I.FURNACE?2:id===I.CRAFTING_TABLE?9:4).fill(null);
+    picker.hidden=false;
+    crosshair.hidden=true;
+    state.setPhase(PHASES.PAUSED);
+    stopMining();
+    document.exitPointerLock();
+    renderPicker();
+  }
+
+  // Grid cells reserve one unit by slot index. Commit only if the output fits.
+  function produce(result,indices) {
+    const next=state.inventory.map(s=>s && {...s});
+    for (const i of indices) if (i!=null && !consumeFromSlots(next,i)) return;
+    if (addItemToSlots(next,result)) {
+      byId('craft-note').textContent='Make room for the output first.';
+      return;
+    }
+    state.inventory=next;
+    grid.fill(null);
+    source=null;
+    changed();
+    renderPicker();
+    byId('craft-note').textContent=`Made ${result.count} × ${getItemDef(result.id).name}`;
+  }
+
+  function renderPicker() {
+    const active=document.activeElement;
+    const key=active && picker.contains(active) && active.dataset.focusKey;
+    populatePicker();
+    if (key) {
+      const next=picker.querySelector(`[data-focus-key="${key}"]`);
+      (next && !next.disabled ? next : byId('close-picker')).focus({preventScroll:true});
+    }
+  }
+
+  function populatePicker() {
+    const inv=state.inventory, furnace=station===I.FURNACE, size=station===I.CRAFTING_TABLE?3:2;
+    byId('station').textContent=getItemDef(station)?.name??'Survival inventory';
+    byId('instructions').textContent='Select a stack, then click a slot to swap or a grid cell to add one. Click a filled cell to clear it.';
+    byId('craft-note').textContent=source==null?'Click the output to collect it.':`Selected: ${getItemDef(inv[source].id).name}`;
+    for (const id of ['belt','backpack','grid','output','choices']) byId(id).textContent='';
+    const button=(parent,stack,action,number)=>{
+      const b=document.createElement('button');
+      paint(b,stack,number);
+      b.onclick=action;
+      b.dataset.focusKey=`${parent}-${byId(parent).children.length}`;
+      byId(parent).append(b);
+      return b;
+    };
+    inv.forEach((stack,i)=>{
+      const b=button(i<9?'belt':'backpack',stack,()=>{
+        if (source==null || (stack && grid.includes(source))) source=stack && i!==source?i:null;
+        else {
+          [inv[source],inv[i]]=[inv[i],inv[source]];
+          grid=grid.map(k=>k===source?i:k===i?source:k);
+          source=null;
+          changed();
+        }
+        renderPicker();
+      },i<9?i+1:null);
+      b.setAttribute('aria-current',String(i===source));
+    });
+    byId('grid').style.setProperty('--cols',furnace?1:size);
+    const cells=grid.map(i=>i==null?null:createStack(inv[i].id));
+    grid.forEach((idx,k)=>{
+      const b=button('grid',cells[k],()=>{
+        if (idx!=null) grid[k]=null;
+        else if (source!=null && grid.filter(i=>i===source).length<inv[source].count) grid[k]=source;
+        renderPicker();
+      });
+      if (furnace && idx==null) b.textContent=k?'Fuel':'Input';
+    });
+    const match=furnace?Crafting.smeltOnce(...cells):Crafting.matchGrid(cells,size);
+    button('output',match?.result,()=>produce(match.result,grid)).disabled=!match;
+    byId('recipe-title').textContent=furnace?'Smelting':'Quick craft';
+    const choices=byId('choices');
+    if (furnace) {
+      choices.textContent='Top: ore, raw meat, wood, sand or cobblestone. Bottom: one coal, wood, plank or stick.';
+      return;
+    }
+    const recipes=Crafting.listCraftable(inv,size);
+    if (!recipes.length) choices.textContent='Gather more ingredients.';
+    for (const {ingredients,result} of recipes) {
+      const b=document.createElement('button');
+      b.className='secondary';
+      b.dataset.focusKey=`recipe-${result.id}`;
+      b.textContent=`${result.count} × ${getItemDef(result.id).name}`;
+      b.title=Array.from(ingredients,([id,n])=>`${n} × ${getItemDef(id).name}`).join(', ');
+      b.onclick=()=>{
+        const indices=[];
+        for (const [id,n] of ingredients) {
+          let left=n;
+          inv.forEach((s,i)=>{
+            if (s?.id!==id) return;
+            const take=Math.min(left,s.count);
+            indices.push(...Array(take).fill(i));
+            left-=take;
+          });
+        }
+        produce(result,indices);
+      };
+      choices.append(b);
+    }
+  }
+
   function closePicker() {
     picker.hidden=true;
     overlay.hidden=false;
     play.click();
   }
   byId('close-picker').onclick=closePicker;
-  for (let id=1;id<blocks.length;id++) {
-    const button=document.createElement('button'), icon=document.createElement('canvas');
-    icon.width=icon.height=32;
-    renderer.icon(icon,id);
-    button.className='secondary';
-    button.dataset.id=id;
-    button.append(icon,blocks[id].name);
-    button.onclick=()=>{assign(id,state.selected);closePicker();};
-    byId('choices').append(button);
-  }
   for (let id = 1; id <= 9; id++) {
     const slot = document.createElement('div');
-    slot.className = 'slot';
-    slot.title = blocks[id].name;
-    slot.setAttribute('aria-label', id + ' ' + blocks[id].name);
-    const number = document.createElement('span');
-    number.textContent = id;
-    number.setAttribute('aria-hidden', 'true');
-    const icon = document.createElement('canvas');
-    icon.width = 32;
-    icon.height = 32;
-    icon.setAttribute('aria-hidden', 'true');
-    renderer.icon(icon, id);
-    slot.append(number, icon);
     hotbar.append(slot);
     slots.push(slot);
   }
@@ -330,7 +469,9 @@
     showStatus('The graphics context was lost. Reload to start again.');
   });
   canvas.addEventListener('webglcontextrestored', () => {
+    const refresh=renderer.onAtlasUpdated;
     renderer = new Renderer(canvas);
+    renderer.onAtlasUpdated=refresh;
     for (const chunk of world.chunks.values()) {
       chunk.mesh = null;
       chunk.dirty = true;
@@ -397,6 +538,7 @@
     player = new Player(world.spawn());
     animals=new game.EntityManager(world);
     state.hotbar=[...game.DEFAULT_HOTBAR];
+    initSurvival();
     state.playSeconds = 0;
     state.savedAt = null;
     state.restored = false;
@@ -450,6 +592,7 @@
 
   document.addEventListener('pointerlockchange', () => {
     keys.clear();
+    stopMining();
     if (state.phase === PHASES.LOST || state.phase===PHASES.DEAD || !picker.hidden) return;
     const active = locked();
     overlay.hidden = active;
@@ -465,7 +608,7 @@
     }
   });
   document.addEventListener('pointerlockerror', lockError);
-  window.addEventListener('blur', () => keys.clear());
+  window.addEventListener('blur', () => { keys.clear(); stopMining(); });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       keys.clear();
@@ -489,17 +632,17 @@
     if (!picker.hidden) {
       if (event.repeat) return;
       if (event.code==='KeyE' || event.code==='Escape') closePicker();
-      const item=document.querySelector('#choices button:hover');
-      if (item && /^Digit[1-9]$/.test(event.code)) assign(Number(item.dataset.id),Number(event.code.slice(-1)));
       return;
     }
     if (!locked()) return;
-    if (event.code==='KeyE' && !event.repeat) {
-      picker.hidden=false;
-      crosshair.hidden=true;
-      state.setPhase(PHASES.PAUSED);
-      document.exitPointerLock();
-      return;
+    if (event.code==='KeyE' && !event.repeat) return openPicker();
+    if (event.code==='KeyT' && !event.repeat) { weather.cycleWeather(); scheduleSave(); }
+    if (event.code==='KeyQ' && !event.repeat && held()) {
+      const [x,y,z]=player.eye(), dx=Math.sin(player.yaw),dz=-Math.cos(player.yaw);
+      const stack=held();
+      drops.spawn(stack.id,1,x+dx*.25,y-.2,z+dz*.25,{vx:dx*6,vz:dz*6,vy:2,pickupDelay:1,durability:stack.durability});
+      consumeFromSlots(state.inventory,state.selected-1);
+      changed();
     }
     if (gameKeys.has(event.code)) {
       event.preventDefault();
@@ -519,28 +662,74 @@
     if (event.deltaY) select((state.selected - 1 + Math.sign(event.deltaY) + 9) % 9 + 1);
   }, { passive: false });
   canvas.addEventListener('contextmenu', event => event.preventDefault());
+  function stopMining() {
+    holding=false;
+    mineKey='';
+    progress=0;
+    byId('mine-progress').hidden=true;
+  }
+  function wear(exhaustion) {
+    game.Hunger.addExhaustion(player.hunger,exhaustion);
+    state.inventory[state.selected-1]=game.damageTool(held());
+    changed();
+  }
+  function loot(stack,e) {
+    drops.spawn(stack.id,stack.count,e.x,e.y+.45,e.z);
+  }
+  function mine(dt) {
+    const target=player.target(world), bar=byId('mine-progress');
+    const duration=game.getMiningTime(target?.blockId,held());
+    if (!Number.isFinite(duration)) { progress=0; bar.hidden=true; return; }
+    const {x,y,z,blockId}=target;
+    const key=[x,y,z,blockId,state.selected,held()?.id].join();
+    if (key!==mineKey) { progress=0; mineKey=key; }
+    progress+=dt/duration;
+    bar.hidden=false;
+    bar.value=progress;
+    if (progress<1) return;
+    progress=0;
+    bar.hidden=true;
+    if (!world.setBlock(x,y,z,AIR)) return;
+    const stack=game.getBlockDrop(blockId,held());
+    if (stack) drops.spawn(stack.id,stack.count,x+.5,y+.5,z+.5);
+    wear(.02);
+  }
+  document.addEventListener('mouseup',event=>{ if (event.button===0) stopMining(); });
   document.addEventListener('mousedown', event => {
-    if (!locked() || (event.button !== 0 && event.button !== 2)) return;
+    if (!locked() || state.phase!==PHASES.PLAYING || (event.button !== 0 && event.button !== 2)) return;
     event.preventDefault();
     const target = player.target(world);
-    if (event.button===0 && animals.attack(player.eye(),game.direction(player.yaw,player.pitch),target?.distance)) {
-      scheduleSave(); return;
-    }
-    if (!target) return;
-    let changed = false;
     if (event.button === 0) {
-      changed = world.setBlock(target.x, target.y, target.z, AIR);
-    } else if (target.nx || target.ny || target.nz) {
-      const id=state.hotbar[state.selected-1];
+      if (player.attackCooldown>0) return;
+      const ray=game.direction(player.yaw,player.pitch);
+      const attack=game.Combat.resolveAttack({attacker:player,heldStack:held(),attackerPos:player.position,
+        targetPos:player.position.map((v,i)=>v+ray[i])});
+      if (animals.attack(player.eye(),ray,target?.distance,{...attack,onDrop:loot})) {
+        player.attackCooldown=cooldown=attack.cooldown;
+        player.swingTimer=.26;
+        byId('hit').textContent=(attack.critical?'Crit! ':'')+'−'+attack.damage;
+        wear(.1);
+      } else holding=true;
+      return;
+    }
+    if ([I.CRAFTING_TABLE,I.FURNACE].includes(target?.blockId)) return openPicker(target.blockId);
+    const def=getItemDef(held()?.id);
+    if (def?.food && player.eat(def.food)) {
+      consumeFromSlots(state.inventory,state.selected-1);
+      changed();
+    } else if (def?.isBlock && target && (target.nx || target.ny || target.nz)) {
+      const id=def.id;
       const offset=blocks[id].solid && blocks[target.blockId].liquid ? 0 : 1;
       const x = target.x + offset*target.nx, y = target.y + offset*target.ny, z = target.z + offset*target.nz;
       const existing = world.getBlock(x, y, z);
       if ((existing === AIR || blocks[existing].liquid)
         && (!blocks[id].solid || !overlapsBlock(player.position, x, y, z))) {
-        changed = world.setBlock(x, y, z, id);
+        if (world.setBlock(x,y,z,id)) {
+          consumeFromSlots(state.inventory,state.selected-1);
+          changed();
+        }
       }
     }
-    if (changed) scheduleSave();
   });
 
   function streamChunks() {
@@ -585,9 +774,17 @@
     lastTime = now;
     if (!renderer.gl.isContextLost()) {
       if (locked() && state.phase===PHASES.PLAYING) {
-        world.tickFluids(Math.min(dt,.05));
-        animals.update(player.position,Math.min(dt,.05));
+        const step=Math.min(dt,.05);
+        world.tickFluids(step);
+        weather.update(step);
+        animals.update(player.position,step,player,loot);
         player.update(world, keys, dt);
+        if (holding && player.hp) mine(step);
+        drops.update(player.position,step,d=>{
+          const left=addItemToSlots(state.inventory,createStack(d.itemId,d.count,d.durability));
+          if (left<d.count) changed();
+          return left;
+        });
         if (!player.hp) die();
         state.tick(dt);
         autoSaveElapsed += Math.min(dt, 0.05);
@@ -600,9 +797,16 @@
       const eye = player.eye();
       const liquid=game.liquidAt(world,eye);
       hearts.style.setProperty('--hp',player.hp*5+'%');
+      drumsticks.forEach((icon,i)=>icon.style.opacity=.22+.78*clamp((player.hunger.hunger-i*2)/2,0,1));
+      const badge=byId('weather-status'), label=weather.type+' · T';
+      if (badge.textContent!==label) badge.textContent=label;
+      byId('cooldown').hidden=!player.attackCooldown;
+      byId('cooldown').value=1-player.attackCooldown/cooldown;
+      byId('hit').hidden=!player.swingTimer;
       bubbles.textContent=liquid===WATER?'◉'.repeat(Math.ceil(player.air)):'';
       flash.style.opacity=player.flash;
-      renderer.draw(world, eye, player.yaw, player.pitch, locked() ? player.target(world) : null, liquid,animals.entities);
+      renderer.draw(world,eye,player.yaw,player.pitch,locked()?player.target(world):null,liquid,animals.entities,
+        {weather,drops:drops.drops,time:state.playSeconds});
     }
     requestAnimationFrame(frame);
   }

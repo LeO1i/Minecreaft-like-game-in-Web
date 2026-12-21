@@ -9,6 +9,13 @@
   <link rel="stylesheet" href="css/style.css">
   <script defer src="js/math.js"></script>
   <script defer src="js/world.js"></script>
+  <script defer src="js/items.js"></script>
+  <script defer src="js/crafting.js"></script>
+  <script defer src="js/combat.js"></script>
+  <script defer src="js/hunger.js"></script>
+  <script defer src="js/drops.js"></script>
+  <script defer src="js/weather.js"></script>
+  <script defer src="js/textures.js"></script>
   <script defer src="js/renderer.js"></script>
   <script defer src="js/physics.js"></script>
   <script defer src="vendor/sql-wasm.js"></script>
@@ -19,16 +26,29 @@
 <body>
   <main id="game" aria-label="VoxelCraft sandbox">
     <canvas id="game-canvas" aria-label="First-person voxel world"></canvas>
-    <div id="crosshair" aria-hidden="true" hidden></div>
+    <div id="crosshair" aria-hidden="true" hidden>
+      <progress id="mine-progress" max="1" hidden></progress>
+      <progress id="cooldown" max="1" hidden></progress><strong id="hit"></strong>
+    </div>
+    <div id="weather-status" class="block-label"></div>
     <div id="flash"></div>
     <section class="hud" aria-label="Block hotbar">
       <p id="selected-block" class="block-label" aria-live="polite"></p>
-      <div class="vitals"><span id="hearts"></span><span id="air"></span></div>
+      <div class="vitals"><span id="hearts"></span><span id="air"></span><span id="hunger"></span></div>
       <div id="hotbar" class="hotbar"></div>
     </section>
     <section id="picker" class="overlay" hidden>
-      <div class="menu"><h2>Blocks</h2><p>Click for the active slot, or hover and press 1–9.</p>
-        <div id="choices"></div><button class="secondary" id="close-picker">Close (E)</button></div>
+      <div class="menu">
+        <header><h2 id="station"></h2><button class="secondary" id="close-picker">Close (E)</button></header>
+        <p id="instructions"></p>
+        <div class="workbench">
+          <div id="grid"></div><b>→</b><div id="output"></div>
+          <aside><strong id="recipe-title"></strong><div id="choices"></div></aside>
+        </div>
+        <p id="craft-note" role="status"></p>
+        <h3>Backpack</h3><div class="pack" id="backpack"></div>
+        <h3>Hotbar</h3><div class="pack" id="belt"></div>
+      </div>
     </section>
     <section id="death" class="overlay" hidden>
       <div class="menu"><h1>You Died</h1><p id="cause"></p><button class="secondary" id="respawn">Respawn</button></div>
@@ -58,10 +78,11 @@
         <dl class="controls">
           <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
           <div><dt><kbd>Space</kbd></dt><dd>Jump / swim up</dd></div>
-          <div><dt>Left click</dt><dd>Break block / hit animal</dd></div>
-          <div><dt>Right click</dt><dd>Place block</dd></div>
+          <div><dt>Left click</dt><dd>Attack / hold to mine</dd></div>
+          <div><dt>Right click</dt><dd>Place / eat / use table or furnace</dd></div>
           <div><dt><kbd>1</kbd>-<kbd>9</kbd> / Scroll</dt><dd>Select slot</dd></div>
-          <div><dt><kbd>E</kbd></dt><dd>Block picker</dd></div>
+          <div><dt><kbd>E</kbd> / <kbd>Q</kbd></dt><dd>Inventory &amp; craft / drop one</dd></div>
+          <div><dt><kbd>Shift</kbd> / <kbd>T</kbd></dt><dd>Sprint / cycle weather</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
         </dl>
       </div>
