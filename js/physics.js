@@ -1,6 +1,10 @@
 (() => {
   const game = window.VoxelCraft;
-  const { AIR, WATER, direction } = game;
+  const { AIR, WATER, LAVA, direction } = game;
+  function liquidAt(world,[x,y,z]) {
+    const cell=[Math.floor(x),Math.floor(y),Math.floor(z)], id=world.getBlock(...cell);
+    return game.blocks[id].liquid && y-cell[1]<(world.fluidHeight?.(...cell)??1) ? id : AIR;
+  }
   const HALF_WIDTH = 0.3;
   const PLAYER_HEIGHT = 1.8;
   const EYE_HEIGHT = 1.62;
@@ -10,7 +14,7 @@
 
   function raycast(world, origin, ray, reach = 6) {
     const voxel = origin.map(Math.floor);
-    const submerged = world.getBlock(...voxel) === WATER;
+    const submerged = liquidAt(world,origin);
     const step = ray.map(Math.sign);
     const delta = ray.map(value => value === 0 ? Infinity : Math.abs(1 / value));
     const next = ray.map((value, axis) => {
@@ -23,8 +27,15 @@
     while (distance <= reach) {
       const [x, y, z] = voxel;
       const blockId = world.getBlock(x, y, z);
-      if (blockId !== AIR && !(submerged && blockId === WATER)) {
-        return { x, y, z, nx: normal[0], ny: normal[1], nz: normal[2], blockId, distance };
+      if (blockId !== AIR && blockId !== submerged) {
+        const top = y + (game.blocks[blockId].liquid ? world.fluidHeight?.(x,y,z) ?? 1 : 1);
+        if (origin[1]+ray[1]*distance <= top + RAY_TIE_EPSILON) {
+          return { x, y, z, nx: normal[0], ny: normal[1], nz: normal[2], blockId, distance };
+        }
+        if (ray[1]<0) {
+          const hit = (top-origin[1])/ray[1];
+          if (hit<=Math.min(reach,...next)) return {x,y,z,nx:0,ny:1,nz:0,blockId,distance:hit};
+        }
       }
       distance = Math.min(next[0], next[1], next[2]);
       if (distance > reach) return null;
@@ -88,6 +99,53 @@
       this.verticalSpeed = 0;
       this.grounded = false;
       this.accumulator = 0;
+      this.hp=this.maxHp=20;
+      this.air=this.maxAir=10;
+      this.flash=this.fallDistance=this.lavaTime=this.drownTime=this.regen=0;
+      this.cause='';
+    }
+
+    respawn(world) { Object.assign(this,new Player(world.spawn())); }
+
+    hurt(amount,cause) {
+      if (!this.hp || amount<=0) return;
+      this.hp=Math.max(0,this.hp-amount);
+      this.flash=.22;
+      this.regen=0;
+      if (!this.hp) this.cause=cause;
+    }
+
+    vitals(world,fall) {
+      const [min,max]=bounds(this.position);
+      let wet=false, hot=false;
+      for (let x=Math.floor(min[0]);x<max[0];x++) for (let z=Math.floor(min[2]);z<max[2];z++) {
+        for (let y=Math.floor(min[1]);y<max[1];y++) {
+          const id=liquidAt(world,[x,Math.max(min[1],y),z]);
+          wet ||= id===WATER;
+          hot ||= id===LAVA;
+        }
+      }
+      this.flash=Math.max(0,this.flash-STEP);
+      this.fallDistance=wet ? 0 : this.fallDistance+Math.max(0,fall);
+      if (this.grounded) {
+        this.hurt(Math.floor(this.fallDistance-3+EPSILON*1.1),'Fell from a high place');
+        this.fallDistance=0;
+      }
+      this.lavaTime=hot ? this.lavaTime+STEP : 0;
+      if (this.lavaTime>=.5-1e-9) {
+        this.hurt(4,'Tried to swim in lava');
+        this.lavaTime=0;
+      }
+      const underwater=liquidAt(world,this.eye())===WATER;
+      this.air=game.clamp(this.air+(underwater?-STEP:4*STEP),0,10);
+      const drowning=underwater && this.air<1e-9;
+      this.drownTime=drowning ? this.drownTime+STEP : 0;
+      if (this.drownTime>=1-1e-9) {
+        this.hurt(2,'Drowned');
+        this.drownTime=0;
+      }
+      this.regen=!hot && !drowning && this.hp>0 && this.hp<20 ? this.regen+STEP : 0;
+      if (this.regen>=4-1e-9) { this.hp++; this.regen=0; }
     }
 
     eye() {
@@ -101,7 +159,7 @@
 
     update(world, keys, dt) {
       this.accumulator += Math.min(dt, 0.05);
-      while (this.accumulator >= STEP) {
+      while (this.hp && this.accumulator >= STEP) {
         this.accumulator -= STEP;
         this.step(world, keys);
       }
@@ -111,13 +169,23 @@
       const forward = Number(keys.has('KeyW')) - Number(keys.has('KeyS'));
       const strafe = Number(keys.has('KeyD')) - Number(keys.has('KeyA'));
       const [x, y, z] = this.position;
-      const swimming = world.getBlock(Math.floor(x), Math.floor(y + 0.45), Math.floor(z)) === WATER;
-      const speed = (swimming ? 2.15 : 4.8) * STEP / Math.max(1, Math.hypot(forward, strafe));
+      const swimming = liquidAt(world,[x,y+.05,z]);
+      const speed = (swimming===LAVA ? 1.15 : swimming ? 2.15 : 4.8) * STEP / Math.max(1, Math.hypot(forward, strafe));
       const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
       moveAxis(world, this.position, 0, (sin * forward + cos * strafe) * speed);
       moveAxis(world, this.position, 2, (-cos * forward + sin * strafe) * speed);
 
-      if (swimming) {
+      if (swimming && world.getFluidLevel) {
+        const cell=[x,y+.05,z].map(Math.floor), level=world.getFluidLevel(...cell);
+        if (level && level<8) for (const axis of [0,2]) for (const sign of [-1,1]) {
+          const n=[...cell]; n[axis]+=sign;
+          if (world.getBlock(...n)===swimming && world.getFluidLevel(...n)<level)
+            moveAxis(world,this.position,axis,-sign*.4*STEP);
+        }
+      }
+      if (swimming===LAVA) {
+        this.verticalSpeed+=( (keys.has('Space')?2:-.8)-this.verticalSpeed)*.18;
+      } else if (swimming) {
         this.verticalSpeed = keys.has('Space') ? 4.75 : Math.max(-1.7, this.verticalSpeed - 7 * STEP);
       } else if (this.grounded && keys.has('Space')) {
         this.verticalSpeed = 7.6;
@@ -127,8 +195,9 @@
       const blocked = moveAxis(world, this.position, 1, this.verticalSpeed * STEP);
       this.grounded = blocked && this.verticalSpeed < 0;
       if (blocked) this.verticalSpeed = 0;
+      this.vitals(world,y-this.position[1]);
     }
   }
 
-  Object.assign(game, { raycast, overlapsBlock, Player });
+  Object.assign(game, { raycast, overlapsBlock, Player, liquidAt });
 })();

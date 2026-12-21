@@ -11,6 +11,8 @@
   <script defer src="js/world.js"></script>
   <script defer src="js/renderer.js"></script>
   <script defer src="js/physics.js"></script>
+  <script defer src="vendor/sql-wasm.js"></script>
+  <script defer src="js/entities.js"></script>
   <script defer src="js/storage.js"></script>
   <script defer src="js/main.js"></script>
 </head>
@@ -18,19 +20,29 @@
   <main id="game" aria-label="VoxelCraft sandbox">
     <canvas id="game-canvas" aria-label="First-person voxel world"></canvas>
     <div id="crosshair" aria-hidden="true" hidden></div>
+    <div id="flash"></div>
     <section class="hud" aria-label="Block hotbar">
       <p id="selected-block" class="block-label" aria-live="polite"></p>
+      <div class="vitals"><span id="hearts"></span><span id="air"></span></div>
       <div id="hotbar" class="hotbar"></div>
+    </section>
+    <section id="picker" class="overlay" hidden>
+      <div class="menu"><h2>Blocks</h2><p>Click for the active slot, or hover and press 1–9.</p>
+        <div id="choices"></div><button class="secondary" id="close-picker">Close (E)</button></div>
+    </section>
+    <section id="death" class="overlay" hidden>
+      <div class="menu"><h1>You Died</h1><p id="cause"></p><button class="secondary" id="respawn">Respawn</button></div>
     </section>
     <section id="overlay" class="overlay" aria-labelledby="menu-title">
       <div class="menu">
         <h1 id="menu-title">Voxel<span>Craft</span></h1>
         <div class="state-bar" aria-label="World state">
           <span id="state-phase" class="pill">Menu</span>
+          <span id="engine">Opening…</span>
           <span id="state-edits">0 edits</span>
           <span id="state-saved">Not saved</span>
         </div>
-        <button id="play" type="button">Click to play</button>
+        <button id="play" type="button" disabled>Click to play</button>
         <div class="actions">
           <button id="save-world" class="secondary" type="button">Save now</button>
           <button id="reset-world" class="secondary danger" type="button">Reset world</button>
@@ -46,9 +58,10 @@
         <dl class="controls">
           <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
           <div><dt><kbd>Space</kbd></dt><dd>Jump / swim up</dd></div>
-          <div><dt>Left click</dt><dd>Break block</dd></div>
+          <div><dt>Left click</dt><dd>Break block / hit animal</dd></div>
           <div><dt>Right click</dt><dd>Place block</dd></div>
-          <div><dt><kbd>1</kbd>–<kbd>7</kbd> / Scroll</dt><dd>Select block</dd></div>
+          <div><dt><kbd>1</kbd>-<kbd>9</kbd> / Scroll</dt><dd>Select slot</dd></div>
+          <div><dt><kbd>E</kbd></dt><dd>Block picker</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
         </dl>
       </div>

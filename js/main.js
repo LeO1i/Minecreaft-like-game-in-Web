@@ -1,4 +1,4 @@
-(() => {
+(async () => {
   const game = window.VoxelCraft;
   const {
     AIR, WATER, World, Player, Renderer, blocks, chunkCoord, clamp, overlapsBlock,
@@ -23,6 +23,10 @@
   const keys = new Set();
   const gameKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space']);
   const slots = [];
+  const byId=id=>document.getElementById(id);
+  const picker=byId('picker'), death=byId('death');
+  const hearts=byId('hearts'), bubbles=byId('air'), flash=byId('flash');
+  hearts.textContent='♥'.repeat(10);
   const RADIUS = 3;
   const AUTO_SAVE_DEBOUNCE_MS = 800;
   const AUTO_SAVE_INTERVAL_S = 10;
@@ -41,14 +45,20 @@
     return;
   }
 
-  const storage = new GameStorage();
+  const legacy=new GameStorage();
+  let storage=legacy;
+  try { storage=await game.SqliteStorage.open(legacy); } catch { /* restricted origin */ }
   const storageAvailable = storage.isAvailable();
+  byId('engine').textContent=storage===legacy ? storageAvailable?'Local':'Off' : 'SQLite';
   const querySeed = new URLSearchParams(location.search).get('seed');
   const initialSeed = normalizeSeed(querySeed || storage.getLastSeed() || 'fern-ridge');
 
   let world;
   let player;
+  let animals;
   let state;
+  let revision = 0;
+  let transitioning = false;
   let centerX, centerZ, nearby;
   let saveTimer = null;
   let autoSaveElapsed = 0;
@@ -117,7 +127,8 @@
     } else {
       stateSaved.textContent = 'Not saved';
     }
-    const contextLost = state.phase === PHASES.LOST;
+    const contextLost = state.phase === PHASES.LOST || transitioning;
+    play.disabled = contextLost;
     saveButton.disabled = !storageAvailable || contextLost;
     resetButton.disabled = contextLost;
     loadSeedButton.disabled = contextLost;
@@ -158,9 +169,11 @@
       }
     }
     player = new Player(spawnPos || world.spawn());
+    animals=new game.EntityManager(world,saved?.entities);
     if (saved && saved.player && spawnPos) {
       player.yaw = saved.player.yaw;
       player.pitch = saved.player.pitch;
+      player.hp=saved.player.hp;
     }
     state = new GameState({
       seed: cleanSeed,
@@ -169,15 +182,18 @@
       savedAt: saved ? saved.savedAt : null,
       restored: Boolean(saved)
     });
+    if (saved) state.hotbar=saved.hotbar;
     state.subscribe(renderStateUI);
     seedInput.value = cleanSeed;
-    if (storageAvailable) storage.setLastSeed(cleanSeed);
+    revision++;
     select(state.selected, false);
     renderStateUI();
+    if (!player.hp) die();
     return Boolean(saved);
   }
 
-  function saveNow(announce = false) {
+  async function saveNow(announce = false, beforeSwitch = false) {
+    if (transitioning && !beforeSwitch) return false;
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = null;
@@ -186,14 +202,21 @@
       if (announce) showStatus('Browser storage is unavailable in this environment.');
       return false;
     }
-    const result = storage.save(state.snapshot(world, player));
+    const origin = state, ticket = ++revision;
+    origin.markDirty();
+    if (announce) showStatus('Saving…');
+    let result;
+    try { result = await storage.save(origin.snapshot(world, player, animals)); }
+    catch (error) { result = {ok:false,error}; }
+    if (origin !== state || ticket !== revision) return false;
     if (result.ok) {
       state.markSaved(result.savedAt);
       clearSeedDiscard();
       if (announce) showStatus('World saved.');
       return true;
     }
-    if (announce) {
+    state.markDirty();
+    if (!beforeSwitch) {
       showStatus(result.reason === 'quota'
         ? 'Could not save: browser storage quota exceeded.'
         : 'Could not save world state.');
@@ -202,6 +225,7 @@
   }
 
   function scheduleSave() {
+    revision++;
     state.markDirty();
     if (!storageAvailable) return;
     if (saveTimer) clearTimeout(saveTimer);
@@ -212,8 +236,14 @@
   }
 
   function select(id, markChanged = true) {
-    selectedBlock.textContent = blocks[id].name;
-    slots.forEach((slot, i) => slot.setAttribute('aria-current', String(i + 1 === id)));
+    selectedBlock.textContent = blocks[state.hotbar[id-1]].name;
+    slots.forEach((slot, i) => {
+      const b=state.hotbar[i];
+      slot.setAttribute('aria-current', String(i + 1 === id));
+      slot.setAttribute('aria-label',`${i+1} ${blocks[b].name}`);
+      slot.title=blocks[b].name;
+      renderer.icon(slot.querySelector('canvas'),b);
+    });
     if (state) {
       if (markChanged && state.selected !== id) {
         state.setSelected(id);
@@ -224,7 +254,28 @@
     }
   }
 
-  for (let id = 1; id < blocks.length; id++) {
+  function assign(id,slot) {
+    state.hotbar[slot-1]=id;
+    select(slot);
+    scheduleSave();
+  }
+  function closePicker() {
+    picker.hidden=true;
+    overlay.hidden=false;
+    play.click();
+  }
+  byId('close-picker').onclick=closePicker;
+  for (let id=1;id<blocks.length;id++) {
+    const button=document.createElement('button'), icon=document.createElement('canvas');
+    icon.width=icon.height=32;
+    renderer.icon(icon,id);
+    button.className='secondary';
+    button.dataset.id=id;
+    button.append(icon,blocks[id].name);
+    button.onclick=()=>{assign(id,state.selected);closePicker();};
+    byId('choices').append(button);
+  }
+  for (let id = 1; id <= 9; id++) {
     const slot = document.createElement('div');
     slot.className = 'slot';
     slot.title = blocks[id].name;
@@ -242,6 +293,23 @@
     slots.push(slot);
   }
 
+  function die() {
+    state.setPhase(PHASES.DEAD);
+    byId('cause').textContent=player.cause || 'You ran out of health';
+    overlay.hidden=crosshair.hidden=picker.hidden=true;
+    death.hidden=false;
+    if (document.pointerLockElement===canvas) document.exitPointerLock();
+    saveNow();
+  }
+  byId('respawn').onclick=()=>{
+    player.respawn(world);
+    death.hidden=true;
+    overlay.hidden=false;
+    state.setPhase(PHASES.PAUSED);
+    saveNow();
+    play.click();
+  };
+  if (storageAvailable) await storage.setLastSeed(initialSeed);
   const hadSavedWorld = loadWorld(initialSeed);
   if (hadSavedWorld) {
     showStatus('Restored saved world "' + state.seed + '".');
@@ -256,6 +324,7 @@
     saveNow(false);
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     play.disabled = true;
+    picker.hidden=death.hidden=true;
     overlay.hidden = false;
     state.setPhase(PHASES.LOST);
     showStatus('The graphics context was lost. Reload to start again.');
@@ -268,6 +337,7 @@
     }
     play.disabled = false;
     state.setPhase(state.played ? PHASES.PAUSED : PHASES.MENU);
+    if (!player.hp) die();
     showStatus('');
   });
 
@@ -291,14 +361,15 @@
     }
   });
 
-  saveButton.addEventListener('click', () => {
+  saveButton.addEventListener('click', async () => {
+    if (transitioning) return;
     clearResetArm();
     clearSeedDiscard();
-    saveNow(true);
+    await saveNow(true);
   });
 
-  resetButton.addEventListener('click', () => {
-    if (state.phase === PHASES.LOST) return;
+  resetButton.addEventListener('click', async () => {
+    if (transitioning || state.phase === PHASES.LOST) return;
     clearSeedDiscard();
     if (!resetArmed) {
       resetArmed = true;
@@ -307,24 +378,31 @@
       return;
     }
     clearResetArm();
-    const cleared = storage.clear(state.seed);
+    transitioning = true;
+    revision++;
+    renderStateUI();
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    let cleared = false;
+    try { cleared = await storage.clear(state.seed); }
+    catch { /* retain the active world */ }
+    transitioning = false;
+    renderStateUI();
     if (!cleared && storageAvailable) {
       showStatus('Could not clear the saved world from browser storage. The current world is still active.');
       return;
     }
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-    }
     disposeLoadedChunks();
     world.resetEdits();
     player = new Player(world.spawn());
+    animals=new game.EntityManager(world);
+    state.hotbar=[...game.DEFAULT_HOTBAR];
     state.playSeconds = 0;
     state.savedAt = null;
     state.restored = false;
     state.dirty = false;
     state.played = false;
-    state.phase = PHASES.MENU;
+    if (state.phase !== PHASES.LOST) state.phase = PHASES.MENU;
     select(1, false);
     renderStateUI();
     showStatus('World "' + state.seed + '" reset to fresh terrain' + (cleared ? '.' : ' for this session.'));
@@ -334,9 +412,9 @@
   seedForm.addEventListener('keydown', event => {
     if (event.key === 'Escape') clearSeedDiscard();
   });
-  seedForm.addEventListener('submit', event => {
+  seedForm.addEventListener('submit', async event => {
     event.preventDefault();
-    if (state.phase === PHASES.LOST) return;
+    if (transitioning || state.phase === PHASES.LOST) return;
     clearResetArm();
     const nextSeed = normalizeSeed(seedInput.value);
     const discardConfirmed = pendingDiscardSeed === nextSeed;
@@ -345,14 +423,26 @@
       showStatus('Already using seed "' + nextSeed + '".');
       return;
     }
-    if (!discardConfirmed && (state.dirty || state.played) && !saveNow(false)) {
+    transitioning = true;
+    renderStateUI();
+    if (!discardConfirmed && (state.dirty || state.played) && !await saveNow(false,true)) {
+      transitioning = false;
+      renderStateUI();
       pendingDiscardSeed = nextSeed;
       loadSeedButton.textContent = 'Discard & load';
       showStatus('Could not save world "' + state.seed + '". Choose Discard & load to switch to "' + nextSeed
         + '" and lose unsaved progress. Edit the seed or press Escape to cancel.');
       return;
     }
+    revision++;
+    const remembered = storageAvailable && await storage.setLastSeed(nextSeed);
+    transitioning = false;
+    if (state.phase === PHASES.LOST) { renderStateUI(); return; }
     const restored = loadWorld(nextSeed);
+    if (storageAvailable && !remembered) {
+      showStatus('Loaded world, but could not remember the active seed.');
+      return;
+    }
     showStatus(restored
       ? 'Loaded saved world "' + nextSeed + '".'
       : 'Started new world "' + nextSeed + '".');
@@ -360,7 +450,7 @@
 
   document.addEventListener('pointerlockchange', () => {
     keys.clear();
-    if (state.phase === PHASES.LOST) return;
+    if (state.phase === PHASES.LOST || state.phase===PHASES.DEAD || !picker.hidden) return;
     const active = locked();
     overlay.hidden = active;
     crosshair.hidden = !active;
@@ -396,11 +486,25 @@
   });
 
   document.addEventListener('keydown', event => {
+    if (!picker.hidden) {
+      if (event.repeat) return;
+      if (event.code==='KeyE' || event.code==='Escape') closePicker();
+      const item=document.querySelector('#choices button:hover');
+      if (item && /^Digit[1-9]$/.test(event.code)) assign(Number(item.dataset.id),Number(event.code.slice(-1)));
+      return;
+    }
     if (!locked()) return;
+    if (event.code==='KeyE' && !event.repeat) {
+      picker.hidden=false;
+      crosshair.hidden=true;
+      state.setPhase(PHASES.PAUSED);
+      document.exitPointerLock();
+      return;
+    }
     if (gameKeys.has(event.code)) {
       event.preventDefault();
       keys.add(event.code);
-    } else if (/^Digit[1-7]$/.test(event.code)) {
+    } else if (/^Digit[1-9]$/.test(event.code)) {
       event.preventDefault();
       select(Number(event.code.slice(-1)));
     }
@@ -412,23 +516,28 @@
   document.addEventListener('wheel', event => {
     if (!locked()) return;
     event.preventDefault();
-    if (event.deltaY) select((state.selected - 1 + Math.sign(event.deltaY) + 7) % 7 + 1);
+    if (event.deltaY) select((state.selected - 1 + Math.sign(event.deltaY) + 9) % 9 + 1);
   }, { passive: false });
   canvas.addEventListener('contextmenu', event => event.preventDefault());
   document.addEventListener('mousedown', event => {
     if (!locked() || (event.button !== 0 && event.button !== 2)) return;
     event.preventDefault();
     const target = player.target(world);
+    if (event.button===0 && animals.attack(player.eye(),game.direction(player.yaw,player.pitch),target?.distance)) {
+      scheduleSave(); return;
+    }
     if (!target) return;
     let changed = false;
     if (event.button === 0) {
       changed = world.setBlock(target.x, target.y, target.z, AIR);
     } else if (target.nx || target.ny || target.nz) {
-      const x = target.x + target.nx, y = target.y + target.ny, z = target.z + target.nz;
+      const id=state.hotbar[state.selected-1];
+      const offset=blocks[id].solid && blocks[target.blockId].liquid ? 0 : 1;
+      const x = target.x + offset*target.nx, y = target.y + offset*target.ny, z = target.z + offset*target.nz;
       const existing = world.getBlock(x, y, z);
-      if ((existing === AIR || existing === WATER)
-        && (!blocks[state.selected].solid || !overlapsBlock(player.position, x, y, z))) {
-        changed = world.setBlock(x, y, z, state.selected);
+      if ((existing === AIR || blocks[existing].liquid)
+        && (!blocks[id].solid || !overlapsBlock(player.position, x, y, z))) {
+        changed = world.setBlock(x, y, z, id);
       }
     }
     if (changed) scheduleSave();
@@ -475,8 +584,11 @@
     const dt = (now - lastTime) / 1000;
     lastTime = now;
     if (!renderer.gl.isContextLost()) {
-      if (locked()) {
+      if (locked() && state.phase===PHASES.PLAYING) {
+        world.tickFluids(Math.min(dt,.05));
+        animals.update(player.position,Math.min(dt,.05));
         player.update(world, keys, dt);
+        if (!player.hp) die();
         state.tick(dt);
         autoSaveElapsed += Math.min(dt, 0.05);
         if (autoSaveElapsed >= AUTO_SAVE_INTERVAL_S) {
@@ -486,8 +598,11 @@
       }
       streamChunks();
       const eye = player.eye();
-      const underwater = world.getBlock(...eye.map(Math.floor)) === WATER;
-      renderer.draw(world, eye, player.yaw, player.pitch, locked() ? player.target(world) : null, underwater);
+      const liquid=game.liquidAt(world,eye);
+      hearts.style.setProperty('--hp',player.hp*5+'%');
+      bubbles.textContent=liquid===WATER?'◉'.repeat(Math.ceil(player.air)):'';
+      flash.style.opacity=player.flash;
+      renderer.draw(world, eye, player.yaw, player.pitch, locked() ? player.target(world) : null, liquid,animals.entities);
     }
     requestAnimationFrame(frame);
   }

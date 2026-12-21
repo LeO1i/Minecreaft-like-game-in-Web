@@ -9,7 +9,8 @@
     { normal: [0, 0, 1], points: [[0,0,1], [1,0,1], [1,1,1], [0,1,1]], tile: 'side', shade: 0.89 },
     { normal: [0, 0, -1], points: [[1,0,0], [0,0,0], [0,1,0], [1,1,0]], tile: 'side', shade: 0.89 }
   ];
-  const TILE = 16, ATLAS = 64, INSET = 0.0003;
+  const TILE = 16, ATLAS = 128, COLS=ATLAS/TILE, INSET = 0.0003;
+  const palette=['#693d29','#fffaf0','#ef929e','#f7b82d','#de3333','#eadfc4','#53453f','#181613','#a95568'];
   const MAX_QUADS = 15000;
   const VERTEX_FLOATS = 6;
   const QUAD_FLOATS = VERTEX_FLOATS * 4;
@@ -41,12 +42,19 @@
           const id = chunk.data[(y * SIZE + z) * SIZE + x];
           if (id === AIR) continue;
           const wx = x0 + x, wz = z0 + z;
-          const liquid = id === WATER;
+          const liquid = blocks[id].translucent;
+          const height=blocks[id].liquid ? world.fluidHeight(wx,y,wz) : 1;
           const vertices = liquid ? liquidVertices : solidVertices;
           for (const { normal: [nx, ny, nz], points, tile, shade } of FACES) {
             if (y + ny < 0) continue;
             const neighbor = world.getBlock(wx + nx, y + ny, wz + nz);
-            if (blocks[neighbor].solid || (liquid && neighbor === WATER)) continue;
+            if (blocks[neighbor].solid && !blocks[neighbor].translucent && !(ny===1 && height<1)) continue;
+            let base=0;
+            if (neighbor===id) {
+              if (!blocks[id].liquid || ny) continue;
+              base=world.fluidHeight(wx+nx,y,wz+nz);
+              if (base>=height) continue;
+            }
             const tileId = blocks[id][tile];
             const left = (tileId % (ATLAS / TILE)) * TILE / ATLAS;
             const top = Math.floor(tileId / (ATLAS / TILE)) * TILE / ATLAS;
@@ -55,7 +63,7 @@
             const uv = [[left + INSET, bottom], [right, bottom], [right, top + INSET], [left + INSET, top + INSET]];
             for (let i = 0; i < 4; i++) {
               const [px, py, pz] = points[i];
-              vertices.push(wx + px, y + py, wz + pz, ...uv[i], shade);
+              vertices.push(wx + px, y + (py?height:base), wz + pz, ...uv[i], blocks[id].emissive?1:shade);
             }
             if (vertices.length >= MAX_QUADS * QUAD_FLOATS) {
               flush(liquid ? water : opaque, vertices);
@@ -77,7 +85,9 @@
     const ctx = canvas.getContext('2d');
     const colors = [
       [103, 147, 66], [122, 83, 53], [124, 84, 55], [123, 130, 130],
-      [113, 77, 47], [160, 114, 65], [64, 116, 68], [212, 187, 129], [67, 146, 184]
+      [113, 77, 47], [160, 114, 65], [64, 116, 68], [212, 187, 129], [67, 146, 184],
+      [218,53,9],[104,111,109],[185,132,76],[168,71,51],[173,227,249],[64,65,66],
+      [37,35,36],[211,166,132],[255,202,41],[43,234,222],[35,21,57],[144,133,129],[233,246,255],[255,212,91]
     ];
     for (let tile = 0; tile < colors.length; tile++) {
       for (let y = 0; y < TILE; y++) {
@@ -91,11 +101,24 @@
           if (tile === 6 && random > 27) tone += 15;
           if (tile === 7) tone *= 0.64;
           if (tile === 8) tone = (y === 4 && x < 8) || (y === 12 && x > 7) ? 27 : tone * 0.4;
+          if (tile===9 && Math.sin(x*1.3+y*.7)+Math.cos(y*1.8-x*.6)>.58) color=[255,165+random*2,18];
+          if (tile===10 && (y%5===0 || (x+Math.floor(y/5)*3)%6===0)) tone-=40;
+          if (tile===11) tone+= y%4===0 || (x+y%8*4)%16===0 ? -46 : Math.sin(y*4)*12;
+          if (tile===12 && (! (y%4) || (x+Math.floor(y/4)*4)%8===0)) color=[202,186,166];
+          if (tile===13 && x && y && x<15 && y<15) ctx.globalAlpha=(x+y===8 || x+y===21) ? .86 : .16;
+          if (tile===14) tone*=3;
+          if (tile>=15 && tile<=18 && (Math.floor(x/2)*7+Math.floor(y/2)*11+tile)%13>2) color=colors[3];
+          if (tile===19 && random>31) tone+=35;
+          if (tile===20) tone*=2.5;
+          if (tile===21) tone*=.4;
+          if (tile===22 && random<12) color=[168,92,29];
           ctx.fillStyle = 'rgb(' + color.map(channel => Math.round(channel + tone)).join(',') + ')';
-          ctx.fillRect((tile % 4) * TILE + x, Math.floor(tile / 4) * TILE + y, 1, 1);
+          ctx.fillRect((tile % COLS) * TILE + x, Math.floor(tile / COLS) * TILE + y, 1, 1);
+          ctx.globalAlpha=1;
         }
       }
     }
+    palette.forEach((color,i)=>{ctx.fillStyle=color; ctx.fillRect(i,ATLAS-1,1,1);});
     return canvas;
   }
 
@@ -125,9 +148,10 @@
     varying float vShade;
     varying vec3 vFromEye;
     void main() {
-      vec3 color = texture2D(uAtlas, vUV).rgb * vShade;
+      vec4 tex = texture2D(uAtlas, vUV);
+      vec3 color = tex.rgb * vShade;
       float fog = smoothstep(uFog.x, uFog.y, length(vFromEye));
-      gl_FragColor = vec4(mix(color, uSky, fog), uAlpha);
+      gl_FragColor = vec4(mix(color, uSky, fog), uAlpha * tex.a);
     }`;
 
   const LINE_VERT = `
@@ -212,7 +236,8 @@
       const tile = blocks[id].top;
       const context = canvas.getContext('2d');
       context.imageSmoothingEnabled = false;
-      context.drawImage(this.atlas, (tile % 4) * TILE, Math.floor(tile / 4) * TILE,
+      context.clearRect(0,0,canvas.width,canvas.height);
+      context.drawImage(this.atlas, (tile % COLS) * TILE, Math.floor(tile / COLS) * TILE,
         TILE, TILE, 0, 0, canvas.width, canvas.height);
     }
 
@@ -303,7 +328,49 @@
       }
     }
 
-    draw(world, eye, yaw, pitch, target, underwater) {
+    // Palette texels let all articulated boxes share the terrain fog shader and one draw.
+    drawAnimals(animals) {
+      if (!animals.length) return;
+      const gl=this.gl, vertices=[];
+      for (const e of animals) {
+        const h=game.species[e.species].height, c=Math.cos(e.yaw),s=Math.sin(e.yaw);
+        const box=(x,y,z,w,d,l,color,swing=0)=>{
+          for (const face of FACES) for (const [i,j,k] of face.points) {
+            const a=x+(i-.5)*w,b=z+(k-.5)*l+(1-j)*swing;
+            vertices.push(e.x+(a*c-b*s)*h,e.y+(y+j*d)*h,e.z+(a*s+b*c)*h,
+              ((e.flash>0?4:color)+.5)/ATLAS,1-.5/ATLAS,face.shade);
+          }
+        };
+        const bird=e.species==='chicken', pig=e.species==='pig', cow=e.species==='cow';
+        const coat=bird?1:pig?2:cow?0:5;
+        box(0,.29,0,.58,.48,.9,coat);
+        box(0,.58,-.45,.43,.42,.42,coat===5?6:coat);
+        for (const side of [-1,1]) {
+          box(side*.13,.83,-.67,.055,.055,.04,7);
+          if (bird) box(side*.3,.4,0,.12,.27,.58,5);
+          if (cow) box(side*.292,.44,.09,.02,.28,.38,1);
+          for (const end of bird?[0]:[-1,1]) {
+            const swing=e.moving ? Math.sin(e.walk)*side*(end||1)*.16 : 0;
+            box(side*.17,0,end*.29,bird?.06:.14,.32,.14,bird?3:pig?2:6,swing);
+          }
+        }
+        if (bird) {
+          box(0,.69,-.7,.21,.1,.2,3);
+          box(0,.54,-.68,.11,.15,.08,4);
+        } else if (pig || cow) box(0,.6,-.68,.28,.15,.1,pig?8:2);
+      }
+      if (!this.animalBatch) {
+        this.animalBatch={vertex:gl.createBuffer(),index:gl.createBuffer()};
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,this.animalBatch.index);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,quadIndices(16*16*6),gl.STATIC_DRAW);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER,this.animalBatch.vertex);
+      gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.DYNAMIC_DRAW);
+      this.animalBatch.count=vertices.length/QUAD_FLOATS*6;
+      this.drawBatch(this.animalBatch);
+    }
+
+    draw(world, eye, yaw, pitch, target, underwater,animals=[]) {
       const { gl, canvas, uniforms } = this;
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
       const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
@@ -313,7 +380,8 @@
         canvas.height = height;
       }
       gl.viewport(0, 0, width, height);
-      const sky = underwater ? UNDERWATER : SKY;
+      const lava=underwater===game.LAVA;
+      const sky = lava ? [.72,.22,.05] : underwater ? UNDERWATER : SKY;
       gl.clearColor(...sky, 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const projection = game.perspective(70 * Math.PI / 180, width / height, 0.065, 120);
@@ -331,11 +399,12 @@
       gl.uniformMatrix4fv(uniforms.Matrix, false, matrix);
       gl.uniform3fv(uniforms.Eye, eye);
       gl.uniform3fv(uniforms.Sky, sky);
-      gl.uniform2fv(uniforms.Fog, underwater ? [1, 19] : [23, 46]);
+      gl.uniform2fv(uniforms.Fog, lava ? [.5,6] : underwater ? [1, 19] : [23, 46]);
       gl.uniform1i(uniforms.Atlas, 0);
       gl.uniform1f(uniforms.Alpha, 1);
       this.attributes.forEach(attribute => gl.enableVertexAttribArray(attribute));
       for (const chunk of visible) chunk.mesh.opaque.forEach(batch => this.drawBatch(batch));
+      this.drawAnimals(animals);
 
       this.updateWater(visible.flatMap(chunk => chunk.mesh.water), game.direction(yaw, pitch));
       gl.uniform1f(uniforms.Alpha, 0.52);

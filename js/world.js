@@ -12,8 +12,22 @@
     { name: 'Wood', solid: true, top: 5, side: 4, bottom: 5 },
     { name: 'Leaves', solid: true, top: 6, side: 6, bottom: 6 },
     { name: 'Sand', solid: true, top: 7, side: 7, bottom: 7 },
-    { name: 'Water', solid: false, top: 8, side: 8, bottom: 8 }
+    { name: 'Water', solid: false, top: 8, side: 8, bottom: 8, liquid: 'water', maxLevel: 7, translucent: true }
   ];
+  const LAVA = 8, COBBLESTONE = 9, BEDROCK = 13, OBSIDIAN = 18, FALLING_FLUID = 8;
+  for (const name of ['Lava','Cobblestone','Planks','Bricks','Glass','Bedrock','Coal Ore','Iron Ore',
+    'Gold Ore','Diamond Ore','Obsidian','Gravel','Snow','Glowstone']) {
+    const tile = blocks.length + 1;
+    blocks.push({ name, solid: true, top: tile, side: tile, bottom: tile });
+  }
+  blocks.forEach((b,i) => game[b.name.toUpperCase().replace(' ', '_')] = i);
+  Object.assign(blocks[LAVA], { solid:false, liquid:'lava', maxLevel:3, emissive:true });
+  blocks[game.GLASS].translucent = blocks[game.GLOWSTONE].emissive = blocks[BEDROCK].unbreakable = true;
+  const sides = [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
+  const around = [...sides,[0,1,0],[0,-1,0],[0,0,0]];
+  const validLevel = (id,l) => l === 0 || (Number.isInteger(l) && !!blocks[id]?.liquid &&
+    (l === FALLING_FLUID || (l > 0 && l <= blocks[id].maxLevel)));
+  Object.assign(game, { FALLING_FLUID, validLevel, DEFAULT_HOTBAR: Object.freeze([1,2,3,9,10,4,12,7,8]) });
 
   function hashSeed(text) {
     let hash = 2166136261;
@@ -49,6 +63,7 @@
       this.seed = hashSeed(this.seedText);
       this.chunks = new Map();
       this.edits = new Map();
+      this.queues = [WATER,LAVA].map(id => ({id, period:id === WATER ? .2 : .65, elapsed:0, cells:new Map()}));
     }
 
     terrain(x, z) {
@@ -75,10 +90,45 @@
     load(cx, cz) {
       const existing = this.chunkAt(cx, cz);
       if (existing) return existing;
-      const chunk = { cx, cz, data: this.generateChunkData(cx, cz), dirty: true, mesh: null };
+      const chunk = { cx, cz, data: this.generateChunkData(cx, cz), fluid:new Uint8Array(SIZE*HEIGHT*SIZE), dirty: true, mesh: null };
       this.chunks.set(key(cx, cz), chunk);
+      this.restoreFluid(chunk);
       this.dirtyNeighbors(cx, cz);
       return chunk;
+    }
+
+    restoreFluid({cx,cz,fluid}) {
+      fluid.fill(0);
+      // Wake exposed natural springs, including those across a newly loaded seam.
+      const data = this.chunkAt(cx,cz).data;
+      for (let i=data.indexOf(LAVA); i!==-1; i=data.indexOf(LAVA,i+1)) {
+        const x=cx*SIZE+i%SIZE, y=Math.floor(i/(SIZE*SIZE)), z=cz*SIZE+Math.floor(i/SIZE)%SIZE;
+        if (around.some(([dx,dy,dz]) => {
+          const neighbor=this.getBlock(x+dx,y+dy,z+dz);
+          return neighbor===WATER || (neighbor===AIR && !this.isSolid(x+dx,y+dy,z+dz));
+        })) this.wake(x,y,z);
+      }
+      for (const [dx,,dz] of sides) {
+        if (!this.chunkAt(cx+dx,cz+dz)) continue;
+        for (let t=0;t<SIZE;t++) for (let y=1;y<HEIGHT;y++) {
+          const x=cx*SIZE+(dx ? (dx>0?SIZE:-1) : t);
+          const z=cz*SIZE+(dz ? (dz>0?SIZE:-1) : t);
+          if (this.getBlock(x,y,z)===LAVA && [AIR,WATER].includes(this.getBlock(x-dx,y,z-dz))) this.wake(x,y,z);
+        }
+      }
+      for (const [i,[,level]] of this.edits.get(key(cx,cz)) || []) {
+        fluid[i] = level;
+        this.wake(cx*SIZE+i%SIZE, Math.floor(i/(SIZE*SIZE)), cz*SIZE+Math.floor(i/SIZE)%SIZE);
+      }
+      // Resume flows that stopped at the streaming boundary.
+      for (const [dx,,dz] of sides) {
+        const neighbor = this.edits.get(key(cx+dx,cz+dz));
+        for (const [i] of neighbor || []) {
+          const x=i%SIZE, z=Math.floor(i/SIZE)%SIZE;
+          if ((dx && x === (dx>0?0:SIZE-1)) || (dz && z === (dz>0?0:SIZE-1)))
+            this.wake((cx+dx)*SIZE+x,Math.floor(i/(SIZE*SIZE)),(cz+dz)*SIZE+z);
+        }
+      }
     }
 
     generateChunkData(cx, cz) {
@@ -86,13 +136,24 @@
       const startX = cx * SIZE, startZ = cz * SIZE;
       for (let z = 0; z < SIZE; z++) {
         for (let x = 0; x < SIZE; x++) {
-          const height = this.terrain(startX + x, startZ + z);
+          const wx=startX+x, wz=startZ+z, height = this.terrain(wx,wz);
+          const pool = sample(Math.floor(wx/3),Math.floor(wz/3),this.seed^782);
           const shore = height <= WATER_LEVEL + 1;
           for (let y = 0; y <= Math.max(height, WATER_LEVEL); y++) {
             let block = STONE;
             if (y > height) block = WATER;
-            else if (y === height) block = shore ? SAND : GRASS;
+            else if (!y) block = BEDROCK;
+            else if (y === height) block = shore ? SAND : height>=26 ? game.SNOW : height>=22 && pool<.008 ? LAVA : GRASS;
             else if (y >= height - 3) block = shore ? SAND : DIRT;
+            else {
+              const r = sample(Math.floor(wx/2),Math.floor(wz/2),this.seed ^ Math.imul(Math.floor(y/2),9473));
+              if (pool>.96 && y===3+Math.floor((pool-.96)*125)) block=LAVA;
+              else if (r<.012 && y<=10) block=game.DIAMOND_ORE;
+              else if (r<.035 && y<=14) block=game.GOLD_ORE;
+              else if (r<.08 && y<=22) block=game.IRON_ORE;
+              else if (r<.15 && y<=28) block=game.COAL_ORE;
+              else if (r>.95) block=game.GRAVEL;
+            }
             data[index(x, y, z)] = block;
           }
         }
@@ -127,7 +188,7 @@
       for (const [x, y, z, crown] of trunks) {
         for (let ty = y + 1; ty <= crown; ty++) writeTreeBlock(x, ty, z, WOOD);
       }
-      for (const [i, block] of this.edits.get(key(cx, cz)) || []) data[i] = block;
+      for (const [i, [block]] of this.edits.get(key(cx, cz)) || []) data[i] = block;
       return data;
     }
 
@@ -142,17 +203,89 @@
       return chunk ? chunk.data[index(localCoord(x), y, localCoord(z))] : AIR;
     }
 
-    setBlock(x, y, z, block) {
+    getFluidLevel(x,y,z) {
+      return this.chunkAt(chunkCoord(x),chunkCoord(z))?.fluid[index(localCoord(x),y,localCoord(z))] || 0;
+    }
+
+    fluidHeight(x,y,z) {
+      const id=this.getBlock(x,y,z), l=this.getFluidLevel(x,y,z);
+      return l===8 || this.getBlock(x,y+1,z)===id ? 1 : .94-.8*l/blocks[id].maxLevel;
+    }
+
+    wake(x,y,z) {
+      for (const [dx,dy,dz] of around) {
+        const p=[x+dx,y+dy,z+dz];
+        if (p[1]<=0 || p[1]>=HEIGHT) continue;
+        for (const q of this.queues) q.cells.set(p.join(','),p);
+      }
+    }
+
+    // Pull from neighbors using a single generation, so each tick advances one cell.
+    flow(id,x,y,z) {
+      const here=this.getBlock(x,y,z), above=this.getBlock(x,y+1,z), below=this.getBlock(x,y-1,z);
+      if (this.isSolid(x,y,z)) return;
+      const level=this.getFluidLevel(x,y,z);
+      if (here===WATER && above===LAVA) return [STONE];
+      let best=Infinity, sources=0;
+      for (const [dx,,dz] of sides) {
+        const a=x+dx,b=z+dz,n=this.getBlock(a,y,b);
+        // A supported falling column spreads sideways into the water cell.
+        // For other contact the water cools the lava cell itself.
+        if (here===LAVA && n===WATER && !(level===8 && this.isSolid(x,y-1,z)))
+          return [level ? COBBLESTONE : OBSIDIAN];
+        if (n!==id) continue;
+        const l=this.getFluidLevel(a,y,b);
+        if (here===WATER && id===LAVA && l===8 && this.isSolid(a,y-1,b)) return [COBBLESTONE];
+        if (!l) sources++;
+        if (this.isSolid(a,y-1,b) || (!l && this.getBlock(a,y-1,b)===id))
+          best=Math.min(best,l===8?1:l+1);
+      }
+      if (here===LAVA && above===WATER) return [level ? COBBLESTONE : OBSIDIAN];
+      if (here && here!==id) return;
+      if (here===id && !level) return;
+      if (id===WATER && sources>=2 && (this.isSolid(x,y-1,z)||below===WATER)) return [WATER];
+      if (above===id) return [id,8];
+      if (best<=blocks[id].maxLevel) return [id,best];
+      if (here===id) return [AIR];
+    }
+
+    tickFluids(dt) {
+      if (!this.queues[0].cells.size && !this.queues[1].cells.size) return;
+      // Interleave clocks, including reactions scheduled during a long frame.
+      while (dt>0) {
+        const active=this.queues.filter(q=>q.cells.size);
+        if (!active.length) return;
+        const step=Math.min(dt,...active.map(q=>q.period-q.elapsed));
+        dt-=step;
+        for (const q of active) {
+          q.elapsed+=step;
+          if (q.elapsed+1e-9<q.period) continue;
+          q.elapsed=0;
+          const writes=[];
+          for (const p of q.cells.values()) {
+            const next=this.flow(q.id,...p);
+            if (next) writes.push([...p,...next]);
+          }
+          q.cells.clear();
+          for (const write of writes) this.setBlock(...write);
+        }
+      }
+    }
+
+    setBlock(x, y, z, block, level=0) {
+      if (!validLevel(block,level)) return false;
       if (y <= 0 || y >= HEIGHT || !blocks[block]) return false;
       const cx = chunkCoord(x), cz = chunkCoord(z);
       const chunk = this.load(cx, cz);
       const lx = localCoord(x), lz = localCoord(z);
       const i = index(lx, y, lz);
-      if (chunk.data[i] === block) return false;
+      if (blocks[chunk.data[i]].unbreakable || (chunk.data[i] === block && chunk.fluid[i]===level)) return false;
+      chunk.fluid[i]=level;
       chunk.data[i] = block;
       let edits = this.edits.get(key(cx, cz));
       if (!edits) this.edits.set(key(cx, cz), edits = new Map());
-      edits.set(i, block);
+      edits.set(i, [block,level]);
+      this.wake(x,y,z);
       chunk.dirty = true;
       if (lx === 0) this.dirty(cx - 1, cz);
       if (lx === SIZE - 1) this.dirty(cx + 1, cz);
@@ -173,7 +306,7 @@
       const result = {};
       for (const [chunkKey, chunkEdits] of this.edits.entries()) {
         if (!chunkEdits.size) continue;
-        result[chunkKey] = Array.from(chunkEdits.entries());
+        result[chunkKey] = Array.from(chunkEdits, ([i,[b,l]]) => l ? [i,b,l] : [i,b]);
       }
       return result;
     }
@@ -188,10 +321,10 @@
         if (!/^-?\d+,-?\d+$/.test(chunkKey) || !Array.isArray(pairs)) continue;
         const chunkEdits = new Map();
         for (const pair of pairs) {
-          if (!Array.isArray(pair) || pair.length !== 2) continue;
-          const [i, block] = pair;
-          if (!Number.isInteger(i) || i < 0 || i >= maxIndex || !blocks[block]) continue;
-          chunkEdits.set(i, block);
+          if (!Array.isArray(pair) || ![2,3].includes(pair.length)) continue;
+          const [i, block, level=0] = pair;
+          if (!Number.isInteger(i) || i < SIZE*SIZE || i >= maxIndex || !Number.isInteger(block) || !blocks[block] || !validLevel(block,level)) continue;
+          chunkEdits.set(i, [block,level]);
           count++;
         }
         if (!chunkEdits.size) continue;
@@ -202,6 +335,7 @@
         const chunk = this.chunks.get(chunkKey);
         if (!chunk) continue;
         chunk.data = this.generateChunkData(chunk.cx, chunk.cz);
+        this.restoreFluid(chunk);
         chunk.dirty = true;
         this.dirtyNeighbors(chunk.cx, chunk.cz);
       }
@@ -217,6 +351,7 @@
     resetEdits() {
       this.edits.clear();
       this.chunks.clear();
+      for (const q of this.queues) q.cells.clear();
     }
 
     spawn() {
@@ -227,17 +362,20 @@
             const y = this.terrain(x, z) + 1;
             if (y <= WATER_LEVEL) continue;
             this.load(chunkCoord(x), chunkCoord(z));
-            if (this.getBlock(x, y, z) === AIR && this.getBlock(x, y + 1, z) === AIR) {
+            if (this.isSolid(x,y-1,z) && this.getBlock(x, y, z) === AIR && this.getBlock(x, y + 1, z) === AIR) {
               return [x + 0.5, y + 0.001, z + 0.5];
             }
           }
         }
       }
       this.load(0, 0);
-      this.setBlock(0, WATER_LEVEL, 0, SAND);
-      this.setBlock(0, WATER_LEVEL + 1, 0, AIR);
-      this.setBlock(0, WATER_LEVEL + 2, 0, AIR);
-      return [0.5, WATER_LEVEL + 1.001, 0.5];
+      // Move above any unbreakable obstruction before clearing the landing pad.
+      let floor = WATER_LEVEL;
+      while (this.getBlock(0,floor+1,0)===BEDROCK || this.getBlock(0,floor+2,0)===BEDROCK) floor++;
+      this.setBlock(0, floor, 0, SAND);
+      this.setBlock(0, floor + 1, 0, AIR);
+      this.setBlock(0, floor + 2, 0, AIR);
+      return [0.5, floor + 1.001, 0.5];
     }
   }
 
