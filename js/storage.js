@@ -1,7 +1,10 @@
 (() => {
   const game = window.VoxelCraft;
   const { CHUNK_SIZE: SIZE, HEIGHT, blocks } = game;
-  const MAX_INDEX = SIZE * HEIGHT * SIZE;
+  const LAYER_SIZE = SIZE * SIZE;
+  const MAX_INDEX = LAYER_SIZE * HEIGHT;
+  const LEGACY_HEIGHT = 48;
+  const MAX_PLAYER_Y = HEIGHT + 16;
   const MAX_HORIZONTAL_POSITION = 1e6;
   const VERSION = 1;
   const WORLD_PREFIX = 'voxelcraft.world.v1:';
@@ -39,11 +42,13 @@
   function isValidPlayerPosition(pos) {
     return Array.isArray(pos) && pos.length === 3 && pos.every(isFiniteNumber)
       && Math.abs(pos[0]) <= MAX_HORIZONTAL_POSITION
-      && pos[1] >= 0 && pos[1] <= HEIGHT + 16
+      && pos[1] >= 0 && pos[1] <= MAX_PLAYER_Y
       && Math.abs(pos[2]) <= MAX_HORIZONTAL_POSITION;
   }
 
-  function sanitizeEdits(raw) {
+  function sanitizeEdits(raw, worldHeight) {
+    // Layers are contiguous in both formats; no coordinate remapping is needed.
+    const limit = worldHeight === LEGACY_HEIGHT ? LAYER_SIZE * LEGACY_HEIGHT : MAX_INDEX;
     const clean = {};
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
     for (const [chunkKey, pairs] of Object.entries(raw)) {
@@ -52,7 +57,7 @@
       for (const entry of pairs) {
         if (!Array.isArray(entry) || ![2,3].includes(entry.length)) continue;
         const [idx, blockId, level=0] = entry;
-        if (Number.isInteger(idx) && idx >= 0 && idx < MAX_INDEX
+        if (Number.isInteger(idx) && idx >= 0 && idx < limit
           && Number.isInteger(blockId) && blockId >= 0 && blockId < blocks.length) {
           if (game.validLevel(blockId,level)) validPairs.push(level ? [idx,blockId,level] : [idx,blockId]);
         }
@@ -136,6 +141,7 @@
     return {
       ...survival,
       version: VERSION,
+      worldHeight: HEIGHT,
       entities:[...entities.values()],
       hotbar:game.DEFAULT_HOTBAR.map((fallback,i)=> {
         // Original saves used block IDs 1–7 directly as their slot numbers.
@@ -148,7 +154,7 @@
       playSeconds,
       selected,
       player,
-      edits: sanitizeEdits(raw.edits)
+      edits: sanitizeEdits(raw.edits, raw.worldHeight ?? LEGACY_HEIGHT)
     };
   }
 
@@ -207,7 +213,7 @@
 
     save(snapshot) {
       if (!this.backend) return { ok: false, reason: 'unavailable' };
-      const clean = sanitizeSnapshot({ ...snapshot, version: VERSION }, snapshot?.seed);
+      const clean = sanitizeSnapshot({ worldHeight: HEIGHT, ...snapshot, version: VERSION }, snapshot?.seed);
       if (!clean) return { ok: false, reason: 'invalid' };
       try {
         const current = revision(this.record(clean.seed));
@@ -408,7 +414,7 @@
       let extra;
       try { extra=JSON.parse(this.rows('SELECT value FROM meta WHERE key=?','survival:'+seed)[0]?.[0] ?? '{}'); }
       catch { /* Recover the base world if supplementary data is corrupt. */ }
-      return sanitizeSnapshot({version:VERSION,seed,savedAt,playSeconds,selected,hotbar,entities,edits,
+      return sanitizeSnapshot({version:VERSION,worldHeight:extra?.worldHeight,seed,savedAt,playSeconds,selected,hotbar,entities,edits,
         inventory:extra?.inventory,armor:extra?.armor,weather:extra?.weather,drops:extra?.drops,
         player:{...extra?.vitals,position:[x,y,z],yaw,pitch,hp}},seed);
     }
@@ -449,10 +455,8 @@
       this.db.run('DELETE FROM meta WHERE key=?',['deleted:'+seed]);
       const p = s.player;
       const vitals=p?.hunger!=null ? game.Hunger.createState(p) : undefined;
-      if (s.inventory || s.armor || s.weather || s.drops || vitals) {
-        this.db.run('INSERT INTO meta VALUES (?,?)',['survival:'+seed,
-          JSON.stringify({inventory:s.inventory,armor:s.armor,weather:s.weather,drops:s.drops,vitals})]);
-      }
+      this.db.run('INSERT INTO meta VALUES (?,?)',['survival:'+seed,
+        JSON.stringify({worldHeight:HEIGHT,inventory:s.inventory,armor:s.armor,weather:s.weather,drops:s.drops,vitals})]);
       this.db.run('INSERT INTO worlds VALUES (?,?,?,?,?,?,?,?,?,?,?)',[seed,s.savedAt,s.playSeconds,s.selected,JSON.stringify(s.hotbar),
         ...(p?.position||[null,null,null]),p?.yaw??null,p?.pitch??null,p?.hp??20]);
       const stmt=this.db.prepare('INSERT OR REPLACE INTO block_edits VALUES (?,?,?,?,?)');
@@ -488,7 +492,7 @@
 
     async save(snapshot) {
       try {
-        const s = sanitizeSnapshot({...snapshot,version:VERSION},snapshot.seed);
+        const s = sanitizeSnapshot({worldHeight:HEIGHT,...snapshot,version:VERSION},snapshot.seed);
         if (!await this.writeRecord(s.seed,s,'savedAt',snapshot.savedAt)) return {ok:false,reason:'stale'};
         this.legacy.setLastSeed(s.seed);
         return {ok:true,savedAt:s.savedAt};
@@ -554,6 +558,7 @@
     snapshot(world, player, animals, weather, drops) {
       return {
         version: VERSION,
+        worldHeight: HEIGHT,
         seed: this.seed,
         savedAt: Date.now(),
         playSeconds: Math.round(this.playSeconds * 10) / 10,

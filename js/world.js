@@ -1,8 +1,8 @@
 (() => {
   const game = window.VoxelCraft;
   const { CHUNK_SIZE: SIZE, chunkCoord, localCoord } = game;
-  const HEIGHT = 48;
-  const WATER_LEVEL = 17;
+  const HEIGHT = 112;
+  const WATER_LEVEL = 36;
   const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, WOOD = 4, LEAVES = 5, SAND = 6, WATER = 7;
   const blocks = [
     { name: 'Air', solid: false },
@@ -50,16 +50,36 @@
     return ((hash ^ (hash >>> 16)) >>> 0) / 4294967296;
   }
 
+  const mix = (a, b, t) => a + (b - a) * t;
+  const smooth = t => t * t * (3 - 2 * t);
+  const blend = (v, low, high) => smooth(Math.max(0, Math.min(1, (v-low)/(high-low))));
+  const names = { plains:'Plains', forest:'Forest', desert:'Desert', snowy_peaks:'Snowy Peaks', taiga:'Taiga', swamp:'Swamp' };
+  const treeChance = { plains:.005, forest:.055, desert:0, snowy_peaks:0, taiga:.035, swamp:.018 };
+
   function noise(x, z, seed) {
     const ix = Math.floor(x), iz = Math.floor(z);
     const fx = x - ix, fz = z - iz;
-    const tx = fx * fx * (3 - 2 * fx), tz = fz * fz * (3 - 2 * fz);
-    const mix = (a, b, t) => a + (b - a) * t;
+    const tx = smooth(fx), tz = smooth(fz);
     return mix(
       mix(sample(ix, iz, seed), sample(ix + 1, iz, seed), tx),
       mix(sample(ix, iz + 1, seed), sample(ix + 1, iz + 1, seed), tx),
       tz
     );
+  }
+
+  // Interpolate horizontal value-noise slices, reusing them up each column.
+  function caveColumn(x, z, seed) {
+    const slice = i => noise(x/16, z/16, seed ^ Math.imul(i, 0x27d4eb2d));
+    let layer = -1, lower, upper = slice(0);
+    return y => {
+      const t = y/9;
+      if (Math.floor(t) !== layer) {
+        layer = Math.floor(t);
+        lower = upper;
+        upper = slice(layer+1);
+      }
+      return mix(lower, upper, smooth(t-layer));
+    };
   }
 
   const index = (x, y, z) => (y * SIZE + z) * SIZE + x;
@@ -74,9 +94,27 @@
       this.queues = [WATER,LAVA].map(id => ({id, period:id === WATER ? .2 : .65, elapsed:0, cells:new Map()}));
     }
 
-    terrain(x, z) {
-      return Math.floor(8 + 20 * noise(x / 46, z / 46, this.seed)
-        + 5 * noise(x / 13, z / 13, this.seed ^ 937));
+    biomeAt(x, z) {
+      const temperature = noise(x/112 + .5, z/112 + .5, this.seed ^ 3833);
+      const moisture = noise(x/92, z/92, this.seed ^ 6271);
+      const id = temperature < .23 ? 'snowy_peaks' : temperature < .38 ? 'taiga'
+        : moisture > .74 ? 'swamp' : moisture > .55 ? 'forest'
+        : temperature > .61 && moisture < .44 ? 'desert' : 'plains';
+      return { id, name:names[id], temperature, moisture };
+    }
+
+    terrain(x, z, biome = this.biomeAt(x,z)) {
+      const { temperature:t, moisture:m } = biome;
+      const hills = noise(x/46, z/46, this.seed);
+      const detail = noise(x/13, z/13, this.seed ^ 937);
+      // Blend the same climate fields used for classification across each boundary.
+      let h = 31 + 10*hills + 3*detail;
+      h = mix(h, 37 + 10*hills + 6*detail, blend(t,.60,.72)*(1-blend(m,.4,.48)));
+      h = mix(h, 36 + 14*hills + 4*detail, blend(m,.48,.62));
+      h = mix(h, 42 + 16*hills + 6*detail, 1-blend(t,.30,.46));
+      h = mix(h, WATER_LEVEL - 2 + 2*hills + 3*detail, blend(m,.63,.79)*blend(t,.30,.42));
+      h = mix(h, 60 + 29*hills + 11*detail, 1-blend(t,.12,.34));
+      return Math.floor(h);
     }
 
     chunkAt(cx, cz) {
@@ -144,27 +182,38 @@
       const startX = cx * SIZE, startZ = cz * SIZE;
       for (let z = 0; z < SIZE; z++) {
         for (let x = 0; x < SIZE; x++) {
-          const wx=startX+x, wz=startZ+z, height = this.terrain(wx,wz);
+          const wx=startX+x, wz=startZ+z, biome=this.biomeAt(wx,wz);
+          const height = this.terrain(wx,wz,biome);
           const pool = sample(Math.floor(wx/3),Math.floor(wz/3),this.seed^782);
-          const shore = height <= WATER_LEVEL + 1;
+          const peak = biome.id === 'snowy_peaks';
+          const swamp = biome.id === 'swamp';
+          const sandy = biome.id === 'desert' || (!swamp && height <= WATER_LEVEL + 1);
+          const snow = peak ? height >= 67 : biome.id === 'taiga' && height >= 57;
+          const surface = snow ? game.SNOW : peak ? STONE : sandy ? SAND
+            : swamp && (height < WATER_LEVEL || pool < .35) ? (pool < .13 ? game.GRAVEL : DIRT) : GRASS;
+          const cave = caveColumn(wx,wz,this.seed ^ 1201);
+          const tunnel = caveColumn(wx,wz,this.seed ^ 3989);
           for (let y = 0; y <= Math.max(height, WATER_LEVEL); y++) {
             let block = STONE;
             if (y > height) block = WATER;
             else if (!y) block = BEDROCK;
-            else if (y === height) block = shore ? SAND : height>=26 ? game.SNOW : height>=22 && pool<.008 ? LAVA : GRASS;
-            else if (y >= height - 3) block = shore ? SAND : DIRT;
+            else if (y === height) block = surface;
+            else if (y >= height - 3) block = sandy ? SAND : peak ? STONE : DIRT;
             else {
-              // Keep the original vein cores stable for existing seeds.
+              // Keep four intact layers under the seabed. Intersect two narrow
+              // noise bands for tunnels and open out high values into caverns.
+              const a = cave(y), b = tunnel(y);
               const r = sample(Math.floor(wx/2),Math.floor(wz/2),this.seed ^ Math.imul(Math.floor(y/2),9473));
-              if (pool>.96 && y===3+Math.floor((pool-.96)*125)) block=LAVA;
-              else if (r<.012 && y<=10) block=game.DIAMOND_ORE;
-              else if (r<.035 && y<=14) block=game.GOLD_ORE;
-              else if (r<.08 && y<=22) block=game.IRON_ORE;
-              else if (r<.15 && y<=28) block=game.COAL_ORE;
-              else if (r<.207 && y<=26) block=game.COPPER_ORE;
-              else if (r<.226 && y<=18) block=game.LAPIS_ORE;
-              else if (r<.257 && y<=14) block=game.REDSTONE_ORE;
-              else if (r>=.257 && r<.261 && y<=24) block=game.EMERALD_ORE;
+              if (pool>.96 && y===3+Math.floor((pool-.96)*200)) block=LAVA;
+              else if (a>.81 || (a-.5)**2 + (b-.5)**2 < .0064) block=AIR;
+              else if (r<.012 && y<=20) block=game.DIAMOND_ORE;
+              else if (r<.035 && y<=34) block=game.GOLD_ORE;
+              else if (r<.08 && y<=54) block=game.IRON_ORE;
+              else if (r<.15 && y<=72) block=game.COAL_ORE;
+              else if (r<.207 && y<=72) block=game.COPPER_ORE;
+              else if (r<.226 && y<=54) block=game.LAPIS_ORE;
+              else if (r<.257 && y<=34) block=game.REDSTONE_ORE;
+              else if (r<.261 && y<=20) block=game.EMERALD_ORE;
               else if (r>.95) block=game.GRAVEL;
             }
             data[index(x, y, z)] = block;
@@ -174,7 +223,7 @@
       // Grow short, irregular horizontal branches into stone only. Staying on the
       // core's level preserves the depth limits, including next to lava pockets.
       const branches=[];
-      for (let y=1;y<=28;y++) for (let z=0;z<SIZE;z+=2) for (let x=0;x<SIZE;x+=2) {
+      for (let y=1;y<=72;y++) for (let z=0;z<SIZE;z+=2) for (let x=0;x<SIZE;x+=2) {
         const ore=data[index(x,y,z)];
         if (!(ore>=game.COAL_ORE && ore<=game.DIAMOND_ORE || ore>=game.COPPER_ORE && ore<=game.REDSTONE_ORE)) continue;
         const r=sample(startX+x,startZ+z,this.seed^Math.imul(y,571));
@@ -198,17 +247,21 @@
         const i = index(x, y, z);
         if (data[i] === AIR || (block === WOOD && data[i] === LEAVES)) data[i] = block;
       };
-      // Include trees rooted up to two blocks outside the chunk.
-      for (let z = -2; z < SIZE + 2; z++) {
-        for (let x = -2; x < SIZE + 2; x++) {
+      // Include neighboring roots out to the widest swamp canopy.
+      for (let z = -3; z < SIZE + 3; z++) {
+        for (let x = -3; x < SIZE + 3; x++) {
           const wx = startX + x, wz = startZ + z;
-          if (sample(wx, wz, this.seed ^ 1619) > 0.012) continue;
-          const y = this.terrain(wx, wz);
-          if (y <= WATER_LEVEL + 1) continue;
-          const crown = y + 4 + Math.floor(sample(wx, wz, this.seed ^ 23) * 2);
+          const roll = sample(wx, wz, this.seed ^ 1619);
+          if (roll >= treeChance.forest) continue;
+          const biome = this.biomeAt(wx,wz);
+          if (roll >= treeChance[biome.id]) continue;
+          const y = this.terrain(wx, wz, biome);
+          const pine = biome.id === 'taiga', swamp = biome.id === 'swamp';
+          if (y < (swamp ? WATER_LEVEL : WATER_LEVEL + 2)) continue;
+          const crown = y + (pine ? 7 : 4) + Math.floor(sample(wx, wz, this.seed ^ 23) * 2);
           trunks.push([x, y, z, crown]);
-          for (let dy = -1; dy <= 1; dy++) {
-            const radius = dy === 1 ? 1 : 2;
+          for (let dy = pine ? -4 : -1; dy <= 1; dy++) {
+            const radius = pine ? Math.floor((1-dy)/2) : (swamp ? 3 : 2) - (dy === 1 ? 1 : 0);
             for (let dz = -radius; dz <= radius; dz++) {
               for (let dx = -radius; dx <= radius; dx++) {
                 if (Math.abs(dx) + Math.abs(dz) <= radius + 1) {
@@ -402,14 +455,15 @@
           }
         }
       }
-      this.load(0, 0);
-      // Move above any unbreakable obstruction before clearing the landing pad.
-      let floor = WATER_LEVEL;
-      while (this.getBlock(0,floor+1,0)===BEDROCK || this.getBlock(0,floor+2,0)===BEDROCK) floor++;
-      this.setBlock(0, floor, 0, SAND);
-      this.setBlock(0, floor + 1, 0, AIR);
-      this.setBlock(0, floor + 2, 0, AIR);
-      return [0.5, floor + 1.001, 0.5];
+      // In open water make a dry pad, skipping columns built up to the ceiling.
+      for (let x = 0; ; x++) {
+        this.load(chunkCoord(x), 0);
+        let floor = HEIGHT - 1;
+        while (floor > WATER_LEVEL && this.getBlock(x,floor,0) === AIR) floor--;
+        if (floor + 2 >= HEIGHT) continue;
+        if (!this.isSolid(x,floor,0)) this.setBlock(x,floor,0,SAND);
+        return [x + .5, floor + 1.001, .5];
+      }
     }
   }
 
