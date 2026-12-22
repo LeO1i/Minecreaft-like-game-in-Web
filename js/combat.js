@@ -2,6 +2,22 @@
   const game = window.VoxelCraft || (window.VoxelCraft = {});
   const BASE_HAND_DAMAGE = 2, BASE_COOLDOWN = 0.45, CRIT_MULTIPLIER = 1.5;
   const BASE_KNOCKBACK = 6.5, KNOCKBACK_UP = 4.2;
+  const DAY_LENGTH = 600;
+
+  function dayPhase(playSeconds = 0) {
+    return ((playSeconds % DAY_LENGTH) + DAY_LENGTH) % DAY_LENGTH / DAY_LENGTH;
+  }
+
+  function getDaylightFactor(playSeconds) {
+    return 0.5 + 0.5 * Math.cos(2 * Math.PI * (dayPhase(playSeconds) - 0.125));
+  }
+
+  function getTimeOfDayLabel(playSeconds) {
+    const phase = dayPhase(playSeconds);
+    if (phase < 0.1 || phase >= 0.9) return 'Morning';
+    if (phase < 0.33) return 'Day';
+    return phase < 0.45 ? 'Sunset' : 'Night';
+  }
 
   function getWeaponStats(heldStack) {
     const tool = heldStack && game.getItemDef?.(heldStack.id)?.tool;
@@ -67,14 +83,24 @@
   }
 
   // The caller decrements mob.attackCooldown by dt, resetting it to the species interval on hit.
-  function computeHostileAction(mob, playerPos, dt = 0) {
+  function computeHostileAction(mob, playerPos, dt = 0, daylight = 0) {
     const spec = MOB_SPECS[mob.species];
     const action = { chasing: false, yaw: mob.yaw ?? 0, hit: false, damage: 0, knockback: [0, 0, 0], cause: null };
     if (!spec?.hostile || mob.hp <= 0) return action;
+    if (mob.species === 'spider' && daylight > 0.65 && !(mob.provoked > 0)) return action;
     const dx = playerPos[0] - mob.x, dy = playerPos[1] - mob.y, dz = playerPos[2] - mob.z;
     const distance = Math.hypot(dx, dy, dz);
     if (distance > spec.aggroRange) return action;
     if (dx || dz) action.yaw = Math.atan2(dx, -dz);
+    if (mob.species === 'skeleton') {
+      action.chasing = true;
+      action.moveYaw = action.yaw + (distance < 6 ? Math.PI : distance <= 10 ? Math.PI / 2 : 0);
+      action.hit = action.shoot = (mob.attackCooldown ?? 0) <= dt;
+      action.damage = spec.attackDamage;
+      action.cause = 'Shot by a skeleton';
+      return action;
+    }
+    if (mob.species === 'spider' && distance >= 2.2 && distance <= 4.8) action.leap = true;
     action.chasing = distance > spec.attackRange;
     if (!action.chasing && (mob.attackCooldown ?? 0) <= dt) {
       action.hit = true;
@@ -86,6 +112,7 @@
   }
 
   game.Combat = {
+    DAY_LENGTH, getDaylightFactor, getTimeOfDayLabel,
     BASE_HAND_DAMAGE, BASE_COOLDOWN, CRIT_MULTIPLIER, BASE_KNOCKBACK, KNOCKBACK_UP,
     getWeaponStats, isCriticalHit, resolveAttack, MOB_SPECS, getMobDrops, computeHostileAction
   };
