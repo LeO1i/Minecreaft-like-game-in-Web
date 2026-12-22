@@ -9,7 +9,8 @@
     'oak_leaves', 'sand', 'water_still', 'lava_still', 'cobblestone', 'oak_planks',
     'bricks', 'glass', 'bedrock', 'coal_ore', 'iron_ore', 'gold_ore', 'diamond_ore',
     'obsidian', 'gravel', 'snow', 'glowstone', 'crafting_table_top', 'crafting_table_side',
-    'crafting_table_front', 'furnace_top', 'furnace_side', 'furnace_front'
+    'crafting_table_front', 'furnace_top', 'furnace_side', 'furnace_front',
+    'copper_ore', 'lapis_ore', 'redstone_ore', 'emerald_ore'
   ];
   blocks.forEach((name, tile) => TILE_SOURCES[tile] = { path: `block/${name}.png` });
   TILE_SOURCES[0].tint = '#79c05a';
@@ -28,16 +29,19 @@
   }
   items(100, 64, ['stick', 'coal', 'iron_ingot', 'gold_ingot', 'diamond', 'white_wool', 'bone', 'string', 'gunpowder']);
   items(120, 73, ['apple', 'beef', 'cooked_beef', 'porkchop', 'cooked_porkchop', 'chicken', 'cooked_chicken', 'rotten_flesh', 'bread']);
-  ['wooden', 'stone', 'iron', 'diamond'].forEach((material, i) => {
-    items(140 + 4*i, 82 + 4*i, ['pickaxe', 'axe', 'shovel', 'sword'].map(tool => `${material}_${tool}`));
+  items(109, 98, ['copper_ingot', 'lapis_lazuli', 'redstone', 'emerald']);
+  ['wooden', 'stone', 'iron', 'diamond', 'golden'].forEach((material, i) => {
+    items(140 + 4*i, i === 4 ? 102 : 82 + 4*i, ['pickaxe', 'axe', 'shovel', 'sword'].map(tool => `${material}_${tool}`));
+  });
+  ['copper', 'iron', 'golden', 'diamond'].forEach((material, i) => {
+    items(160 + 4*i, 106 + 4*i, ['helmet', 'chestplate', 'leggings', 'boots'].map(slot => `${material}_${slot}`));
   });
 
   // Inventory icons can be requested before world.js registers the block faces.
   const blockTops = [undefined, 0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 26,29,30,31,32];
-  for (let i=0;i<4;i++) ITEM_TILE_BY_ID[109+i]=98+i;
-  for (let i=0;i<20;i++) ITEM_TILE_BY_ID[156+i]=102+i;
+  blockTops.forEach((tile, id) => { if (tile != null) ITEM_TILE_BY_ID[id] = tile; });
   function getTileForItem(id) {
-    return ITEM_TILE_BY_ID[id] ?? game.blocks?.[id]?.top ?? blockTops[id];
+    return game.blocks?.[id]?.top ?? ITEM_TILE_BY_ID[id];
   }
 
   function image(url, timeout) {
@@ -47,7 +51,7 @@
         img.onload = img.onerror = null;
         reject(new Error('Texture request timed out'));
       }, timeout);
-      img.crossOrigin = 'anonymous';
+      if (/^(https?:)?\/\//i.test(url)) img.crossOrigin = 'anonymous';
       img.onload = () => { if (timer) clearTimeout(timer); resolve(img); };
       img.onerror = error => { if (timer) clearTimeout(timer); reject(error); };
       img.src = url;
@@ -70,7 +74,16 @@
       return { loaded: 0, failed: 0, total };
     }
     const size = TILE_SIZE;
-    const ctx = canvas.getContext('2d');
+    // A tainted canvas cannot be uploaded to WebGL. Keep the procedural atlas
+    // intact until we know the browser allows reading these local files.
+    const staged = window.location?.protocol === 'file:';
+    const target = staged ? document.createElement('canvas') : canvas;
+    if (staged) {
+      target.width = canvas.width;
+      target.height = canvas.height;
+    }
+    const ctx = target.getContext('2d');
+    if (staged) ctx.drawImage(canvas, 0, 0);
     const scratch = document.createElement('canvas');
     scratch.width = scratch.height = size;
     const brush = scratch.getContext('2d', { willReadFrequently: true });
@@ -82,7 +95,20 @@
       if (!tint) return;
       // Multiply RGB only, retaining the exact source alpha even on water and foliage.
       const rgb = parseInt(tint.slice(1), 16);
-      const pixels = brush.getImageData(0, 0, size, size);
+      let pixels;
+      try {
+        pixels = brush.getImageData(0, 0, size, size);
+      } catch (error) {
+        if (error.name !== 'SecurityError') throw error;
+        // Preserve transparency and some of the original shading without readback.
+        brush.save();
+        brush.globalCompositeOperation = 'source-atop';
+        brush.globalAlpha = 0.75;
+        brush.fillStyle = tint;
+        brush.fillRect(0, 0, size, size);
+        brush.restore();
+        return;
+      }
       const data = pixels.data;
       for (let i = 0; i < data.length; i += 4) {
         data[i] *= (rgb >> 16) / 255;
@@ -105,6 +131,18 @@
         ctx.drawImage(scratch, x, y);
       }
     }));
+    if (staged) {
+      try {
+        ctx.getImageData(0, 0, 1, 1);
+      } catch (error) {
+        if (error.name !== 'SecurityError') throw error;
+        onUpdate?.(0, total);
+        return { loaded: 0, failed: total, total };
+      }
+      const dest = canvas.getContext('2d');
+      dest.clearRect(0, 0, canvas.width, canvas.height);
+      dest.drawImage(target, 0, 0);
+    }
     const loaded = results.filter(result => result.status === 'fulfilled').length;
     onUpdate?.(loaded, total);
     return { loaded, failed: total - loaded, total };
