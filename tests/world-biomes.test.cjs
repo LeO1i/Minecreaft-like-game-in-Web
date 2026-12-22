@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
 global.window = global;
-for (const module of ['math','world','items','storage']) require('../js/' + module + '.js');
+for (const module of ['math','world','items','combat','hunger','entities','storage']) require('../js/' + module + '.js');
 const V = window.VoxelCraft;
 const size = V.CHUNK_SIZE, layer = size * size;
 
@@ -119,13 +119,38 @@ test('local and reopened SQLite snapshots preserve the highest layer and player 
   }
 });
 
-test('legacy edits retain their layer indices and reject out-of-bounds entries', () => {
+test('legacy saves preserve buildings and survival state and relocate buried mobs', () => {
   for (const worldHeight of [undefined,48]) {
-    const raw = { version:1, seed:'legacy', worldHeight, edits:{'0,0':[[48*layer-1,V.GLASS],[48*layer,V.WOOD]]} };
+    const raw = { version:1, seed:'legacy', worldHeight, selected:2, hotbar:[V.WOOD,V.GLASS],
+      inventory:[V.createStack(V.ITEMS.BREAD,5)], armor:[V.createStack(V.ITEMS.IRON_HELMET,1,42)],
+      player:{position:[3.5,47,3.5],yaw:1,pitch:0,hp:8,hunger:13,saturation:2},
+      drops:[{itemId:V.ITEMS.BREAD,count:2,durability:null,x:4,y:47,z:4,age:13}],
+      entities:[{id:7,species:'pig',x:.5,y:1,z:.5,yaw:1,hp:5}],
+      edits:{'0,0':[[layer,V.WOOD],[46*layer+3*size+3,V.WOOD],[48*layer-1,V.GLASS],[48*layer,V.WOOD]]} };
     const saved = new V.GameStorage({getItem:()=>JSON.stringify(raw)}).load(raw.seed);
+    assert.equal(saved.worldHeight,V.HEIGHT);
+    assert.equal(saved.selected,2);
+    assert.deepEqual(saved.hotbar.slice(0,2),raw.hotbar);
+    assert.deepEqual(saved.inventory[0],raw.inventory[0]);
+    assert.deepEqual(saved.armor[0],raw.armor[0]);
+    assert.deepEqual(saved.drops,raw.drops);
+    assert.deepEqual(saved.entities,raw.entities);
+    for (const [field,value] of Object.entries(raw.player)) assert.deepEqual(saved.player[field],value);
     const world = new V.World(raw.seed);
-    assert.equal(world.importEdits(saved.edits), 1);
-    world.load(0,0);
+    assert.equal(world.importEdits(saved.edits), 3);
+    const [pig] = new V.EntityManager(world,saved.entities).entities;
+    assert.equal(pig.hp,5);
+    assert.ok(pig.y>1 && !world.isSolid(0,pig.y,0));
+    assert.equal(world.getBlock(3,46,3), V.WOOD);
     assert.equal(world.getBlock(size-1,47,size-1), V.GLASS);
+  }
+});
+
+test('unsupported and malformed save heights are rejected', () => {
+  for (const worldHeight of [0,-1,999,48.5,'bad','48','112',null,false,{},[]]) {
+    const raw = {version:1,seed:'invalid',worldHeight};
+    const store = new V.GameStorage({getItem:()=>JSON.stringify(raw)});
+    assert.equal(store.load(raw.seed),null);
+    assert.deepEqual(store.save(raw),{ok:false,reason:'invalid'});
   }
 });

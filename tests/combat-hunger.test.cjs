@@ -187,6 +187,28 @@ test('skeleton strafes, shoots with gravity, and knocks back only on an unobstru
   assert.ok(e.x < .5 && p.hp === 20);
 });
 
+test('a diagonal arrow clips a voxel corner between two clear endpoints', () => {
+  for (const block of [game.STONE, game.WATER]) {
+    const m = arena((x,y,z) => x === 1 && y === 7 && z === 0 ? block : ground(x,y,z));
+    // Cross x=1 just before z=1, ending in (1,7,1) within a single substep.
+    m.projectiles.push({x:.96,y:7.5,z:.95,vx:10,vy:0,vz:10,age:0,damage:3});
+    m.updateProjectiles([4,6,4], .01);
+    assert.equal(m.projectiles.length, block === game.STONE ? 0 : 1);
+  }
+});
+
+test('a skeleton arrow applies equipped armor defense and wears each piece once', () => {
+  const m = arena(), p = new game.Player([8.5,6,.5]);
+  p.armor[0] = game.createStack(game.ITEMS.IRON_HELMET,1,1);
+  p.armor[1] = game.createStack(game.ITEMS.IRON_CHESTPLATE,1,20);
+  m.spawn('skeleton',.5,6,.5);
+  m.update(p.position,.05,p,null,{daylight:0});
+  m.updateProjectiles(p.position,.55,p);
+  assert.equal(p.hp, 17.96);
+  assert.equal(p.armor[0], null);
+  assert.equal(p.armor[1].durability, 19);
+});
+
 test('spiders are neutral in sun until hit, leap in darkness, and climb tall walls', () => {
   const p = new game.Player([4, 6, .5]), m = arena();
   const spider = m.spawn('spider', .5, 6, .5);
@@ -229,6 +251,18 @@ test('animals follow appropriate food and stop within reach', () => {
     assert.equal(e.x > .5, type !== 'chicken');
     for (let i = 0; i < 60; i++) follow(game.ITEMS.APPLE);
     assert.ok(6 - e.x > 2 && 6 - e.x <= 2.2 && !e.moving);
+  }
+});
+
+test('food tempts animals across shallow water but never into two-block-deep water', () => {
+  for (const type of ['cow','pig','sheep','chicken']) {
+    for (const depth of [1,2]) {
+      const m = arena((x,y,z) => x>=2 && y<=5 && y>5-depth ? game.WATER : ground(x,y,z));
+      const e = m.spawn(type,.5,6,.5);
+      for (let i=0;i<60;i++) m.update([6,6,.5],.05,null,null,{heldItemId:game.ITEMS.APPLE});
+      assert.ok(e.x>1, type);
+      assert.equal(e.x<2, depth===2, `${type}, depth ${depth}`);
+    }
   }
 });
 

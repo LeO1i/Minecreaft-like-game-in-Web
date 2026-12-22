@@ -123,6 +123,37 @@ test('Pointer Lock cooldown leaves a clickable canvas and pauses simulation',asy
   assert.equal(game.state.phase,V.PHASES.PLAYING);
 });
 
+test('Escape retries rejected pointer lock until capture clears the prompt',async()=>{
+  const {get,document,key,game}=await start();
+  document.exitPointerLock();
+  const canvas=get('game-canvas'), lock=canvas.requestPointerLock;
+  let attempts=0;
+  canvas.requestPointerLock=()=>++attempts<=2 ? Promise.reject(new Error('cooldown')) : lock();
+  for (let i=1;i<=2;i++) {
+    key('Escape');
+    await Promise.resolve();
+    assert.equal(attempts,i);
+    assert.equal(game.state.phase,V.PHASES.PAUSED);
+    assert.equal(get('overlay').hidden,true);
+    assert.equal(get('resume-hint').hidden,false);
+  }
+  key('Escape');
+  assert.equal(attempts,3);
+  assert.equal(document.pointerLockElement,canvas);
+  assert.equal(game.state.phase,V.PHASES.PLAYING);
+  assert.equal(get('overlay').hidden,true);
+  assert.equal(get('resume-hint').hidden,true);
+});
+
+test('relocating a buried legacy player preserves damage and hunger',async()=>{
+  const store=memoryStore();
+  store.mirror('A',{version:1,seed:'A',player:{position:[.5,0,.5],yaw:1,pitch:0,hp:7,hunger:12}});
+  const {game}=await start(store);
+  assert.ok(game.player.position[1]>0);
+  assert.equal(game.player.hp,7);
+  assert.equal(game.player.hunger.hunger,12);
+});
+
 test('hovering a tool shows its description, category and current stats',async()=>{
   const {get,key,game}=await start();
   const tool=game.state.inventory[0], summary=V.getItemSummary(tool.id,tool);

@@ -19,15 +19,40 @@
     for (let y=Math.floor(e.y)+1;y<game.HEIGHT;y++) if (world.isSolid(x,y,z)) return false;
     return true;
   }
+  function overlapsTerrain(world,x,bottom,z,radius,top) {
+    for (let i=Math.floor(x-radius);i<x+radius;i++) {
+      for (let k=Math.floor(z-radius);k<z+radius;k++) {
+        for (let j=Math.floor(bottom);j<top-1e-8;j++) if (world.isSolid(i,j,k)) return true;
+      }
+    }
+    return false;
+  }
+
   class EntityManager {
     constructor(world,saved=[]) {
       this.world=world;
+      // The targeting ray also selects liquids; arrows only collide with solids.
+      this.arrowWorld={getBlock(x,y,z) {
+        const id=world.getBlock(x,y,z);
+        return game.blocks[id].solid ? id : game.AIR;
+      }};
       this.entities=[];
       this.projectiles=[];
       this.playSeconds=0;
       this.nextId=1;
       this.timer=0;
-      for (const e of saved) this.spawn(e.species,e.x,e.y,e.z,e);
+      for (const e of saved) {
+        const animal=this.spawn(e.species,e.x,e.y,e.z,e);
+        if (!animal) continue;
+        // New terrain can bury a saved mob. Check its entire footprint after edits.
+        const height=species[e.species].height, radius=.25*height;
+        for (let cx=game.chunkCoord(e.x-radius);cx<=game.chunkCoord(e.x+radius);cx++) {
+          for (let cz=game.chunkCoord(e.z-radius);cz<=game.chunkCoord(e.z+radius);cz++) world.load(cx,cz);
+        }
+        while (animal.y<game.HEIGHT && overlapsTerrain(world,e.x,animal.y,e.z,radius,animal.y+height)) {
+          animal.y=Math.floor(animal.y)+1;
+        }
+      }
     }
 
     spawn(type,x,y,z,saved={}) {
@@ -120,13 +145,14 @@
       this.projectiles=this.projectiles.filter(a=>{
         a.age+=dt;
         if (a.age>5) return false;
-        // Subdivide fast arrows so a long frame cannot skip walls or the player.
+        // Keep short steps for gravity and player hits; sweep each chord for terrain.
         const steps=Math.max(1,Math.ceil(dt*(Math.hypot(a.vx,a.vy,a.vz)+arrowGravity*dt)/.15));
         const h=dt/steps;
         for (let i=0;i<steps;i++) {
-          a.x+=a.vx*h; a.z+=a.vz*h;
-          a.y+=(a.vy-arrowGravity*h/2)*h; a.vy-=arrowGravity*h;
-          if (this.world.isSolid(Math.floor(a.x),Math.floor(a.y),Math.floor(a.z))) return false;
+          const dx=a.vx*h,dy=(a.vy-arrowGravity*h/2)*h,dz=a.vz*h;
+          const dist=Math.hypot(dx,dy,dz);
+          if (dist && game.raycast(this.arrowWorld,[a.x,a.y,a.z],[dx/dist,dy/dist,dz/dist],dist)) return false;
+          a.x+=dx; a.y+=dy; a.z+=dz; a.vy-=arrowGravity*h;
           if (player && Math.hypot(px-a.x,pz-a.z)<=.35 && a.y>=py && a.y<=py+1.8) {
             player.hurt(a.damage,'Shot by a skeleton');
             const scale=4/(Math.hypot(a.vx,a.vz)||1);
@@ -165,13 +191,14 @@
       }
     }
 
-    safeLanding(x,y,z,maxDrop) {
+    safeLanding(x,y,z,maxDrop,avoidDeepWater=false) {
       x=Math.floor(x); z=Math.floor(z);
       const feet=Math.floor(y);
       for (let j=feet;j>=feet-maxDrop-1;j--) {
         const block=this.world.getBlock(x,j,z);
         if (block===game.LAVA) return false;
-        if (block===game.WATER || this.world.isSolid(x,j,z)) return true;
+        if (block===game.WATER) return !avoidDeepWater || this.world.isSolid(x,j-1,z);
+        if (this.world.isSolid(x,j,z)) return true;
       }
       return false;
     }
@@ -181,14 +208,7 @@
       e.flash=Math.max(0,e.flash-dt);
       e.flee=Math.max(0,e.flee-dt);
       const height=species[e.species].height, radius=.25*height;
-      const blocked=(x,bottom,z,top=bottom+height)=>{
-        for (let i=Math.floor(x-radius);i<x+radius;i++) {
-          for (let k=Math.floor(z-radius);k<z+radius;k++) {
-            for (let j=Math.floor(bottom);j<top-1e-8;j++) if (world.isSolid(i,j,k)) return true;
-          }
-        }
-        return false;
-      };
+      const blocked=(x,bottom,z,top=bottom+height)=>overlapsTerrain(world,x,bottom,z,radius,top);
       const fluid=game.liquidAt(world,[e.x,e.y+.05,e.z]);
       e.burn=fluid===game.LAVA ? e.burn+dt : 0;
       if (e.burn>=.5) { e.hp-=4; e.flash=.2; e.burn=0; }
@@ -207,19 +227,20 @@
         const speed=enemy ? species[e.species].speed : e.flee ? (e.flash ? 6 : 3.6) : (action.speed??1.1);
         const leap=action.leap && grounded && !e.leapCooldown && !fluid;
         const d=dt*(leap ? 6 : speed);
+        const safe=(x,y,z)=>this.safeLanding(x,y,z,enemy?4:3,!enemy);
         for (const offset of [0,Math.PI/3,-Math.PI/3,Math.PI/2,-Math.PI/2]) {
           const yaw=(action.moveYaw??e.yaw)+offset,dx=Math.sin(yaw),dz=-Math.cos(yaw);
           const x=e.x+dx*d,z=e.z+dz*d;
           if (blocked(x,e.y,z)) {
             if (grounded && !blocked(e.x,e.y,e.z,e.y+height+1) && !blocked(x,e.y+1,z) &&
-                this.safeLanding(x+dx*radius,e.y+1,z+dz*radius,enemy?4:3)) {
+                safe(x+dx*radius,e.y+1,z+dz*radius)) {
               e.vy=7.4; break;
             }
             if (!offset && e.species==='spider') { e.vy=3.2; break; }
             if (!grounded && e.vy>0) break;
             continue;
           }
-          if (!this.safeLanding(x,e.y,z,enemy?4:3) || !this.safeLanding(x+dx*radius,e.y,z+dz*radius,enemy?4:3)) continue;
+          if (!safe(x,e.y,z) || !safe(x+dx*radius,e.y,z+dz*radius)) continue;
           if (leap && !offset) {
             e.vy=6.2; e.vx=dx*6; e.vz=dz*6; e.leapCooldown=1.5;
           }

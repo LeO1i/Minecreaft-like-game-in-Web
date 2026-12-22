@@ -256,7 +256,7 @@
     }
     player = new Player(spawnPos || world.spawn());
     animals=new game.EntityManager(world,saved?.entities);
-    if (saved && saved.player && spawnPos) {
+    if (saved?.player) {
       player.yaw = saved.player.yaw;
       player.pitch = saved.player.pitch;
       player.hp=saved.player.hp;
@@ -935,8 +935,7 @@
     if (event.code==='Escape' && !locked() && !event.repeat) {
       event.preventDefault();
       if (!resumeHint.hidden) {
-        resumeHint.hidden=true;
-        overlay.hidden=false;
+        requestLock();
         return;
       }
       if (overlay.hidden) return;

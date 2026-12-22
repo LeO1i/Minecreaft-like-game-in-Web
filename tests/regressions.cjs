@@ -867,7 +867,7 @@ test('tall animals cannot hop into low ceilings or clip them with the edge of th
 });
 
 // Drive the real menu handlers without requesting a WebGL or pointer lock context.
-async function menu({store,fetch}={}) {
+async function menu({store,fetch,EntityManager=V.EntityManager}={}) {
   const fs=require('node:fs'), vm=require('node:vm');
   const nodes=new Map();
   function element() {
@@ -880,7 +880,7 @@ async function menu({store,fetch}={}) {
     if (!nodes.has(id)) nodes.set(id,element());
     return nodes.get(id);
   }
-  const game={...V,Renderer:class { gl={isContextLost:()=>false}; icon(){} dispose(){} rebuild(){} draw(){} }};
+  const game={...V,EntityManager,Renderer:class { gl={isContextLost:()=>false}; icon(){} dispose(){} rebuild(){} draw(){} }};
   const window={VoxelCraft:game,localStorage:memoryLocal().backend,addEventListener(){}};
   const document={createElement:element,getElementById:get,querySelector:q=>get(q.slice(1)),
     addEventListener(type,fn){this[type]=fn;},exitPointerLock(){this.pointerLockElement=null;this.pointerlockchange();}};
@@ -927,7 +927,9 @@ test('game controls mine, craft, place and use stations, eat, drop and save',asy
     state.inventory[i]=V.createStack(id,i===0?1:10);
   });
   store.save(state.snapshot(world,player));
-  const get=await menu({store}),doc=get.document;
+  // Random skeleton knockback can move the player off the mining platform.
+  class EmptyArena extends V.EntityManager { populate() {} }
+  const get=await menu({store,EntityManager:EmptyArena}),doc=get.document;
   const key=code=>doc.keydown({code,preventDefault(){}});
   const click=button=>doc.mousedown({button,preventDefault(){}});
   const slot=(id,i)=>get(id).children[i].onclick();

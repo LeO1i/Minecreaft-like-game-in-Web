@@ -27,6 +27,63 @@ test('all bundled images have PNG signatures and valid tile dimensions', () => {
   assert.equal(paths.size, 92);
 });
 
+test('file: publishes a readable atlas from exact embedded PNGs, including overlays', async () => {
+  const window = { location: { protocol: 'file:' }, VoxelCraft: { textureCdnBase: 'https://cdn.example/' } };
+  const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
+  assert.match(html, /src="js\/texture-bundle.js"><\/script>\s*<script defer src="js\/textures.js"/);
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../js/texture-bundle.js'), 'utf8'), { window });
+  const bundle = window.VoxelCraft.BUNDLED_TEXTURES;
+  const root = path.join(__dirname, '..', textures.LOCAL_BASE);
+  for (const dir of ['block', 'item']) {
+    for (const name of fs.readdirSync(path.join(root, dir)).filter(n => n.endsWith('.png'))) {
+      const file = `${dir}/${name}`;
+      assert.equal(bundle[file], 'data:image/png;base64,' + fs.readFileSync(path.join(root, file), 'base64'), file);
+    }
+  }
+  const requests = [];
+  class Image {
+    set src(url) { requests.push(url); this.tainted = !url.startsWith('data:image/png;base64,'); this.onload(); }
+  }
+  const document = { createElement() {
+    const canvas = { getContext: () => ({
+      clearRect() {}, putImageData() {},
+      drawImage(source) { canvas.tainted ||= source.tainted; canvas.drawn = true; },
+      getImageData() {
+        if (canvas.tainted) throw new DOMException('Local file', 'SecurityError');
+        return { data: new Uint8ClampedArray(4) };
+      }
+    }) };
+    return canvas;
+  } };
+  const api = setup({ window, Image, document }), atlas = document.createElement('canvas');
+  const expected = Object.values(api.TILE_SOURCES).flatMap(s => [s.path, s.overlay].filter(Boolean));
+  for (const file of expected) assert.ok(bundle[file], file);
+  const result = await api.loadOfficialAtlas(atlas);
+  assert.deepEqual(requests.sort(), expected.map(file => bundle[file]).sort());
+  assert.equal(result.loaded, result.total);
+  assert.ok(atlas.drawn);
+  atlas.getContext('2d').getImageData(0, 0, 1, 1);
+
+  // Hosted files that fail CORS or are missing must use the same readable bytes.
+  window.location.protocol = 'https:';
+  window.VoxelCraft.textureCdnBase = '';
+  requests.length = 0;
+  const modes = [];
+  class MissingFiles extends Image {
+    set src(url) {
+      if (url.startsWith(api.LOCAL_BASE)) {
+        modes.push(this.crossOrigin);
+        return this.onerror();
+      }
+      super.src = url;
+    }
+  }
+  const hosted = setup({ window, Image: MissingFiles, document });
+  assert.equal((await hosted.loadOfficialAtlas(atlas)).failed, 0);
+  assert.deepEqual(modes, Array(expected.length).fill('anonymous'));
+  assert.deepEqual(requests.sort(), expected.map(file => bundle[file]).sort());
+});
+
 test('every item definition resolves to its bundled inventory texture', () => {
   const window = {};
   for (const file of ['math', 'world', 'items']) {

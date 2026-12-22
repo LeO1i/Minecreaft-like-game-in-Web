@@ -51,7 +51,10 @@
         img.onload = img.onerror = null;
         reject(new Error('Texture request timed out'));
       }, timeout);
-      if (/^(https?:)?\/\//i.test(url)) img.crossOrigin = 'anonymous';
+      // Require readable responses even if a hosted asset redirects off-origin.
+      if (/^(https?:)?\/\//i.test(url) || (url.startsWith(LOCAL_BASE) && /^https?:$/.test(window.location?.protocol))) {
+        img.crossOrigin = 'anonymous';
+      }
       img.onload = () => { if (timer) clearTimeout(timer); resolve(img); };
       img.onerror = error => { if (timer) clearTimeout(timer); reject(error); };
       img.src = url;
@@ -59,11 +62,17 @@
   }
 
   async function load(path) {
+    const bundled = game.BUNDLED_TEXTURES?.[path];
+    if (bundled && window.location?.protocol === 'file:') return image(bundled);
     if (CDN_BASE) {
       try { return await image(CDN_BASE + path, 4000); }
-      catch { /* Use the bundled tile when the configured pack is unavailable. */ }
+      catch { /* Fall through to local assets. */ }
     }
-    return image(LOCAL_BASE + path);
+    try { return await image(LOCAL_BASE + path); }
+    catch (error) {
+      if (!bundled) throw error;
+      return image(bundled);
+    }
   }
 
   async function loadOfficialAtlas(canvas, onUpdate) {

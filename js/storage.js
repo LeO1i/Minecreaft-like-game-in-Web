@@ -95,6 +95,8 @@
 
   function sanitizeSnapshot(raw, expectedSeed) {
     if (!raw || typeof raw !== 'object' || raw.version !== VERSION) return null;
+    const worldHeight = raw.worldHeight === undefined ? LEGACY_HEIGHT : raw.worldHeight;
+    if (worldHeight !== LEGACY_HEIGHT && worldHeight !== HEIGHT) return null;
     const seed = normalizeSeed(raw.seed === undefined ? expectedSeed : raw.seed);
     if (expectedSeed !== undefined && seed !== normalizeSeed(expectedSeed)) return null;
     let selected = Number.isInteger(raw.selected) && raw.selected >= 1 && raw.selected <= 9
@@ -154,7 +156,7 @@
       playSeconds,
       selected,
       player,
-      edits: sanitizeEdits(raw.edits, raw.worldHeight ?? LEGACY_HEIGHT)
+      edits: sanitizeEdits(raw.edits, worldHeight)
     };
   }
 
@@ -493,6 +495,7 @@
     async save(snapshot) {
       try {
         const s = sanitizeSnapshot({worldHeight:HEIGHT,...snapshot,version:VERSION},snapshot.seed);
+        if (!s) return {ok:false,reason:'invalid'};
         if (!await this.writeRecord(s.seed,s,'savedAt',snapshot.savedAt)) return {ok:false,reason:'stale'};
         this.legacy.setLastSeed(s.seed);
         return {ok:true,savedAt:s.savedAt};
