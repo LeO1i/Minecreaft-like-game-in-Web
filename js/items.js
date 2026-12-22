@@ -1,11 +1,69 @@
 (() => {
   const game = window.VoxelCraft || (window.VoxelCraft = {});
   const ITEMS = {}, ITEM_DEFS = {}, BLOCK_MINING = {};
+  const descriptions = {
+    GRASS: 'Dig up the grassy surface to collect dirt.',
+    DIRT: 'Soft soil for filling gaps and leveling ground.',
+    STONE: 'Mine with a pickaxe to collect cobblestone.',
+    WOOD: 'Cut logs into planks or smelt them into coal.',
+    LEAVES: 'Tree foliage that sometimes drops an apple.',
+    SAND: 'Smelt into glass for windows.',
+    WATER: 'A flowing liquid you can swim through.',
+    LAVA: 'Molten rock that burns on contact.',
+    COBBLESTONE: 'Craft stone tools and furnaces or smelt back into stone.',
+    PLANKS: 'Wooden boards for building, sticks and basic tools.',
+    BRICKS: 'Red masonry blocks for walls and paths.',
+    GLASS: 'A clear block for windows and skylights.',
+    BEDROCK: 'An unbreakable layer at the bottom of the world.',
+    COAL_ORE: 'Mine with any pickaxe to collect coal.',
+    IRON_ORE: 'Mine with a stone pickaxe or better, then smelt into iron.',
+    GOLD_ORE: 'Mine with an iron pickaxe or better, then smelt into gold.',
+    DIAMOND_ORE: 'Use an iron or diamond pickaxe to extract a diamond.',
+    OBSIDIAN: 'Hard volcanic rock that requires a diamond pickaxe.',
+    GRAVEL: 'Loose stones best dug with a shovel.',
+    SNOW: 'A bright white block easily cleared with a shovel.',
+    GLOWSTONE: 'A golden block that gives off light.',
+    CRAFTING_TABLE: 'Opens a 3×3 grid for larger recipes.',
+    FURNACE: 'Burn fuel to smelt ores and cook food.',
+    COPPER_ORE: 'Mine with a stone pickaxe or better, then smelt into copper.',
+    LAPIS_ORE: 'Use a stone pickaxe or better to collect three lapis lazuli.',
+    REDSTONE_ORE: 'Use an iron or diamond pickaxe to collect four redstone.',
+    EMERALD_ORE: 'Use an iron or diamond pickaxe to extract an emerald.',
+    STICK: 'A wooden handle for tools and swords.',
+    COAL: 'Long-burning fuel for the furnace.',
+    IRON_INGOT: 'Smelted iron for sturdy tools and armor.',
+    GOLD_INGOT: 'Craft into fast tools or golden armor.',
+    DIAMOND: 'A hard gem for durable tools and armor.',
+    WOOL: 'Soft fleece gathered from sheep.',
+    BONE: 'A hard white bone dropped by skeletons.',
+    STRING: 'Fine strands of spider silk.',
+    GUNPOWDER: 'A dark, explosive powder.',
+    COPPER_INGOT: 'Smelted copper for crafting armor.',
+    LAPIS_LAZULI: 'A deep blue mineral found in lapis ore.',
+    REDSTONE: 'Bright red dust mined from redstone ore.',
+    EMERALD: 'A vivid green gem found in emerald ore.',
+    APPLE: 'A crisp snack found among leaves.',
+    RAW_BEEF: 'Cook in a furnace for a more filling meal.',
+    COOKED_BEEF: 'A hearty steak that keeps hunger away.',
+    RAW_PORKCHOP: 'Roast in a furnace to restore more hunger.',
+    COOKED_PORKCHOP: 'A filling cut of roasted pork.',
+    RAW_CHICKEN: 'Cook in a furnace to make a better meal.',
+    COOKED_CHICKEN: 'Roasted poultry for a satisfying meal.',
+    ROTTEN_FLESH: 'A last-resort snack that leaves you hungry again soon.',
+    BREAD: 'A simple loaf for the road.'
+  };
+  const toolUses = {
+    pickaxe: 'Mines stone and ores.', axe: 'Chops logs and wooden blocks.',
+    shovel: 'Digs through soil, sand, gravel and snow.', sword: 'Deals damage in close combat.'
+  };
+  const protectedParts = { helmet: 'head', chestplate: 'torso', leggings: 'legs', boots: 'feet' };
 
   function define(id, key, properties = {}) {
     const name = key.toLowerCase().split('_').map(word => word[0].toUpperCase() + word.slice(1)).join(' ');
     ITEMS[key] = id;
-    ITEM_DEFS[id] = { id, name, key, maxStack: 64, isBlock: false, tile: null, ...properties };
+    const { tool, armor } = properties;
+    const description = tool ? toolUses[tool.category] : armor ? `Protects your ${protectedParts[armor.slot]}.` : descriptions[key];
+    ITEM_DEFS[id] = { id, name, key, description, maxStack: 64, isBlock: false, tile: null, ...properties };
   }
 
   for (let id = 1; id < game.blocks.length; id++) {
@@ -79,6 +137,29 @@
   for (const id of [I.WATER, I.LAVA, I.BEDROCK]) mining(id, Infinity, null, 0, null);
 
   const getItemDef = id => ITEM_DEFS[id];
+  function getItemSummary(id, stack = null) {
+    const def = getItemDef(id);
+    if (!def) return null;
+    const { name, description, tool, armor, food, fuelTime } = def;
+    const stats = [];
+    let category = def.isBlock ? 'Block' : 'Material';
+    if (tool) {
+      category = 'Tool';
+      stats.push(`Attack: ${tool.damage}`, `Mining Speed: ${tool.speed}x`);
+    } else if (armor) {
+      category = 'Armor';
+      stats.push(`Defense: +${armor.defense}`);
+    } else if (food) {
+      category = 'Food';
+      stats.push(`Hunger: +${food.hunger}`, `Saturation: +${food.saturation}`);
+    } else if (fuelTime && !def.isBlock) {
+      category = 'Fuel';
+    }
+    const equipment = tool ?? armor;
+    if (equipment) stats.push(`Durability: ${stack?.durability ?? equipment.durability}/${equipment.durability}`);
+    if (fuelTime) stats.push(`Fuel: ${fuelTime}s`);
+    return { name, description, category, stats };
+  }
   function createStack(id, count = 1, durability) {
     const stack = { id, count };
     const def=getItemDef(id), equipment=def?.tool ?? def?.armor;
@@ -224,7 +305,7 @@
     return consumed;
   }
 
-  Object.assign(game, { ITEMS, ITEM_DEFS, BLOCK_MINING, getItemDef, createStack, canHarvest,
+  Object.assign(game, { ITEMS, ITEM_DEFS, BLOCK_MINING, getItemDef, getItemSummary, createStack, canHarvest,
     ARMOR_SLOTS,getArmorDefense,damageArmor,applyArmorDamage,splitStackHalf,placeOneFromCursor,swapOrMergeCursor,
     getMiningTime, getBlockDrop, damageTool, addItemToSlots, consumeFromSlots, moveInventorySlot });
 })();

@@ -26,9 +26,28 @@ test('block IDs, tiles, item metadata and mining coverage', () => {
     assert.equal(def.id, id);
     assert.equal(def.key, key);
     assert.ok(def.name && 'tile' in def);
+    assert.ok(def.description?.trim(), key);
     assert.equal(def.isBlock, id <= 27);
     assert.equal(def.maxStack, id >= 140 ? 1 : 64);
   }
+});
+
+test('inventory summaries describe blocks, equipment, food, materials and fuel', () => {
+  for (const [id, name, category, stats, durability] of [
+    [I.STONE, 'Stone', 'Block', []],
+    [I.PLANKS, 'Planks', 'Block', ['Fuel: 15s']],
+    [I.IRON_SWORD, 'Iron Sword', 'Tool', ['Attack: 6', 'Mining Speed: 6x', 'Durability: 250/250']],
+    [I.GOLD_PICKAXE, 'Gold Pickaxe', 'Tool', ['Attack: 2', 'Mining Speed: 12x', 'Durability: 7/32'], 7],
+    [I.IRON_CHESTPLATE, 'Iron Chestplate', 'Armor', ['Defense: +6', 'Durability: 240/240']],
+    [I.DIAMOND_BOOTS, 'Diamond Boots', 'Armor', ['Defense: +3', 'Durability: 12/429'], 12],
+    [I.COOKED_BEEF, 'Cooked Beef', 'Food', ['Hunger: +8', 'Saturation: +12.8']],
+    [I.EMERALD, 'Emerald', 'Material', []],
+    [I.COAL, 'Coal', 'Fuel', ['Fuel: 80s']]
+  ]) {
+    const summary = game.getItemSummary(id, durability == null ? undefined : stack(id, 1, durability));
+    assert.deepEqual(summary, { name, description: getItemDef(id).description, category, stats });
+  }
+  assert.equal(game.getItemSummary(-1), null);
 });
 
 test('materials, foods and fuel values', () => {
