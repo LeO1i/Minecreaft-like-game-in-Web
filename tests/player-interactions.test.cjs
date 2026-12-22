@@ -43,12 +43,12 @@ test('swaps preserve stack identity, durability and references on both sides',()
 });
 
 // Run the actual picker, input listeners and animation loop with a minimal DOM.
-async function start(storage) {
+async function start(storage,localStorage) {
   const nodes=new Map();
   const element=()=>({dataset:{},style:{setProperty(key,value){this[key]=value;}},children:[],
     append(child){this.children.push(child);},setAttribute(key,value){this[key]=value;},
     set textContent(value){this.text=value;this.children=[];},get textContent(){return this.text;},
-    focus(){document.activeElement=this;},addEventListener(type,fn){this[type]=fn;}});
+    focus(){document.activeElement=this;},blur(){document.activeElement=null;},addEventListener(type,fn){this[type]=fn;}});
   function get(id) {
     if (!nodes.has(id)) nodes.set(id,element());
     return nodes.get(id);
@@ -57,6 +57,7 @@ async function start(storage) {
     addEventListener(type,fn){this[type]=fn;},exitPointerLock(){this.pointerLockElement=null;this.pointerlockchange();}};
   const controls=()=>['belt','backpack','grid','output','choices','armor-slots'].flatMap(id=>get(id).children);
   get('picker').hidden=true;
+  get('death').hidden=get('resume-hint').hidden=true;
   get('picker').contains=node=>controls().includes(node);
   get('picker').querySelector=query=>controls().find(b=>query===`[data-focus-key="${b.dataset.focusKey}"]`);
   get('game-canvas').requestPointerLock=()=>{document.pointerLockElement=get('game-canvas');document.pointerlockchange();};
@@ -74,7 +75,7 @@ async function start(storage) {
       gl={isContextLost:()=>false}; icon(){} rebuild(){} dispose(){}
       draw(...args){extras=args.at(-1);}
     }};
-  const window={VoxelCraft:game,addEventListener(){}};
+  const window={VoxelCraft:game,localStorage,innerWidth:1024,innerHeight:720,addEventListener(){}};
   await vm.runInNewContext(fs.readFileSync(require.resolve('../js/main.js'),'utf8'),{
     window,document,URLSearchParams,location:{search:'?seed=A'},performance:{now:()=>now},
     requestAnimationFrame(fn){frame=fn;},clearTimeout,setTimeout});
@@ -82,6 +83,85 @@ async function start(storage) {
   return {game,document,get,key:code=>document.keydown({code,preventDefault(){}}),
     click:button=>document.mousedown({button,preventDefault(){}}),tick(){frame(now+=50);return extras;}};
 }
+
+test('Escape cancels edits and reset before resuming; backdrop also resumes',async()=>{
+  const {get,document,key,game}=await start();
+  const overlay=get('overlay');
+  document.exitPointerLock();
+  assert.equal(overlay.hidden,false);
+  get('seed-input').focus();
+  key('Escape');
+  assert.equal(document.activeElement,null);
+  await get('reset-world').click();
+  key('Escape');
+  assert.equal(get('reset-world').textContent,'Reset world');
+  assert.equal(overlay.hidden,false);
+  key('Escape');
+  assert.equal(overlay.hidden,true);
+  assert.equal(game.state.phase,V.PHASES.PLAYING);
+  document.exitPointerLock();
+  overlay.click({target:get('seed-input')});
+  assert.equal(overlay.hidden,false);
+  overlay.click({target:overlay});
+  assert.equal(overlay.hidden,true);
+  assert.equal(game.state.phase,V.PHASES.PLAYING);
+});
+
+test('Pointer Lock cooldown leaves a clickable canvas and pauses simulation',async()=>{
+  const {get,document,key,game}=await start();
+  document.exitPointerLock();
+  const canvas=get('game-canvas'), lock=canvas.requestPointerLock;
+  canvas.requestPointerLock=()=>Promise.reject(new Error('cooldown'));
+  key('Escape');
+  await Promise.resolve();
+  assert.equal(get('overlay').hidden,true);
+  assert.equal(get('resume-hint').hidden,false);
+  assert.equal(game.state.phase,V.PHASES.PAUSED);
+  canvas.requestPointerLock=lock;
+  canvas.click();
+  assert.equal(get('resume-hint').hidden,true);
+  assert.equal(game.state.phase,V.PHASES.PLAYING);
+});
+
+test('hovering a tool shows its description, category and current stats',async()=>{
+  const {get,key,game}=await start();
+  const tool=game.state.inventory[0], summary=V.getItemSummary(tool.id,tool);
+  assert.equal(get('selected-desc').textContent,summary.description);
+  key('KeyE');
+  const slot=get('belt').children[0];
+  slot.mouseenter({clientX:80,clientY:90});
+  assert.equal(get('item-tooltip').hidden,false);
+  assert.equal(get('tip-name').textContent,summary.name);
+  assert.equal(get('tip-description').textContent,summary.description);
+  assert.equal(get('tip-category').textContent,'Tool');
+  assert.match(get('tip-stats').textContent,/Attack: .*\nMining Speed: .*\nDurability:/);
+  slot.mouseleave();
+  assert.equal(get('item-tooltip').hidden,true);
+});
+
+test('settings clamp at load and on input, persist and affect camera and HUD',async()=>{
+  const data=new Map([['voxelcraft.settings.v1',JSON.stringify({renderDistance:99,sensitivity:-1,fov:120})]]);
+  const store={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
+  const {get,key,tick,document,game}=await start(undefined,store);
+  const extras=tick();
+  assert.equal(extras.renderDistance,6);
+  assert.equal(extras.fov,100);
+  assert.equal(Number(get('sensitivity').value),.5);
+  assert.match(get('world-info').textContent,/Morning · X /);
+  for (const [id,value] of [['render-distance',1],['sensitivity',5],['fov',20]]) {
+    get(id).value=value;
+    get(id).input();
+  }
+  const before=game.player.yaw;
+  document.mousemove({movementX:10,movementY:0});
+  assert(Math.abs(game.player.yaw-before-.048)<1e-8);
+  key('F3');
+  assert.deepEqual(JSON.parse(data.get('voxelcraft.settings.v1')),{renderDistance:3,sensitivity:2,fov:60,showHud:false});
+  const restored=await start(undefined,store);
+  assert.equal(restored.get('world-info').hidden,true);
+  assert.equal(restored.tick().fov,60);
+  assert.equal(restored.tick().renderDistance,3);
+});
 
 test('picker drags between belt, backpack and grid preserve focus and enforce reservation counts',async()=>{
   const {get,document,key}=await start();
@@ -228,7 +308,7 @@ test('input drives timed swings, equip, mining progress and cancellation',async(
   document.mouseup({button:0});
   for (let i=0;i<5;i++) tick();
   assert.equal(tick().hand.action,'idle');
-  game.target={x:1,y:40,z:1,blockId:I.STONE,ny:1,nx:0,nz:0};
+  game.target={x:1,y:43,z:1,blockId:I.STONE,ny:1,nx:0,nz:0};
   click(0);
   const a=tick(),b=tick();
   assert.equal(a.hand.action,'mine');
@@ -297,6 +377,38 @@ test('crack stages clamp finite progress and add deterministic pixels at every s
     assert(stages[i].size>stages[i-1].size);
     for (const p of stages[i-1]) assert(stages[i].has(p));
   }
+});
+
+test('arrows render independently and burning adds animated geometry',()=>{
+  let vertices;
+  const draw=(animals,arrows,time)=>{
+    V.Renderer.prototype.drawAnimals.call({drawDynamic(v){vertices=v;}},animals,arrows,time);
+    assert(vertices.length && vertices.every(Number.isFinite));
+    return vertices;
+  };
+  draw([],[{x:1,y:2,z:3,vx:4,vy:-2,vz:6}],0);
+  const mob={species:'skeleton',x:1,y:2,z:3,yaw:0};
+  const normal=draw([mob],[],0);
+  mob.burning=true;
+  const burning=draw([mob],[],0);
+  assert(burning.length>normal.length);
+  assert.notDeepEqual(draw([mob],[],.1),burning);
+});
+
+test('world projection, fog and daylight follow render settings and play time',()=>{
+  const gl=new Proxy({},{get:()=>()=>{}});
+  let view;
+  const renderer=Object.assign(Object.create(V.Renderer.prototype),{gl,canvas:{clientWidth:800,clientHeight:600},
+    attributes:[],uniforms:{},waterFaces:[],waterSources:[],useAtlasProgram(matrix,eye,sky,fog,light){view={matrix,sky,fog,light};}});
+  const draw=(time,renderDistance,fov)=>{
+    renderer.draw({chunks:new Map()},[0,0,0],0,0,null,false,[],{time,renderDistance,fov});
+    return view;
+  };
+  const day=draw(75,6,60), dusk=draw(225,5,75), night=draw(375,3,100);
+  assert(day.light>dusk.light && dusk.light>night.light);
+  assert(dusk.sky[0]>dusk.sky[2] && night.sky[2]>night.sky[0]);
+  assert(day.fog[1]>night.fog[1]);
+  assert(day.matrix[0]>night.matrix[0]);
 });
 
 test('renderer gates overlay and hand passes, restores atlas and draws the hand last',()=>{
@@ -741,7 +853,7 @@ test('local and SQLite reload valid armor and fractional health, rejecting wrong
 
 test('seeded ore clusters respect every depth bound and keep emerald rare',()=>{
   const w=new V.World('veins'), counts={}, clustered=new Set();
-  const depths={14:28,15:22,16:14,17:10,24:26,25:18,26:14,27:24};
+  const depths={14:72,15:54,16:34,17:20,24:72,25:54,26:34,27:20};
   for (let x=-3;x<=3;x++) for (let z=-2;z<=2;z++) {
     const data=w.generateChunkData(x,z);
     assert.deepEqual(data,w.generateChunkData(x,z));

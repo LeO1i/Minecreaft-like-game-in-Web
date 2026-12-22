@@ -34,7 +34,33 @@
     byId('hunger').append(icon);
     return icon;
   });
-  const RADIUS = 3;
+  const settingsKey='voxelcraft.settings.v1';
+  const settings={renderDistance:5,sensitivity:1,fov:75,showHud:true};
+  let savedSettings;
+  try { savedSettings=JSON.parse(window.localStorage.getItem(settingsKey)); } catch { /* use defaults */ }
+  function saveSettings() {
+    try { window.localStorage.setItem(settingsKey,JSON.stringify(settings)); } catch { /* session only */ }
+  }
+  function range(key,id,output,min,max,decimals,suffix) {
+    const input=byId(id);
+    function apply(value) {
+      if (Number.isFinite(value)) settings[key]=Number(clamp(value,min,max).toFixed(decimals));
+      input.value=settings[key];
+      byId(output).textContent=settings[key].toFixed(decimals)+suffix;
+    }
+    apply(savedSettings?.[key]);
+    input.addEventListener('input',()=>{ apply(Number(input.value)); saveSettings(); });
+  }
+  range('renderDistance','render-distance','distance-value',3,6,0,' chunks');
+  range('sensitivity','sensitivity','sensitivity-value',.5,2,1,'×');
+  range('fov','fov','fov-value',60,100,0,'°');
+  const hudToggle=byId('show-hud'), info=byId('world-info');
+  function setHud(show) {
+    settings.showHud=hudToggle.checked=show;
+    info.hidden=!show;
+  }
+  setHud(savedSettings?.showHud!==false);
+  hudToggle.addEventListener('change',()=>{ setHud(hudToggle.checked); saveSettings(); });
   const AUTO_SAVE_DEBOUNCE_MS = 800;
   const AUTO_SAVE_INTERVAL_S = 10;
   let renderer;
@@ -119,7 +145,7 @@
   let state;
   let revision = 0;
   let transitioning = false;
-  let centerX, centerZ, nearby;
+  let centerX, centerZ, nearby, streamedRadius;
   let saveTimer = null;
   let autoSaveElapsed = 0;
   let resetArmed = false;
@@ -344,7 +370,10 @@
       handState.heldId=next;
       handState.equipTimer=equipDuration;
     }
-    selectedBlock.textContent = getItemDef(state.inventory[id-1]?.id)?.name??'Empty hand';
+    const stack=state.inventory[id-1];
+    const summary=stack && game.getItemSummary(stack.id,stack);
+    selectedBlock.textContent=summary?.name??'Empty hand';
+    byId('selected-desc').textContent=summary?.description??'';
     slots.forEach((slot, i) => {
       paint(slot,state.inventory[i],i+1);
       slot.setAttribute('aria-current', String(i + 1 === id));
@@ -398,6 +427,7 @@
     }
   }
   function releasePicker() {
+    tooltip.hidden=true;
     returnContents(state.inventory,spill);
     grid=[];
     cursorStack=cursorOrigin=rightDrag=null;
@@ -427,7 +457,26 @@
     byId('craft-note').textContent=`Made ${result.count} × ${getItemDef(result.id).name}`;
   }
 
+  const tooltip=byId('item-tooltip');
+  function positionTooltip({clientX,clientY}) {
+    const x=clientX+18, y=clientY+18;
+    tooltip.style.left=Math.max(4,x+tooltip.offsetWidth>window.innerWidth ? clientX-tooltip.offsetWidth-18 : x)+'px';
+    tooltip.style.top=Math.max(4,Math.min(y,window.innerHeight-tooltip.offsetHeight-4))+'px';
+  }
+  function showTooltip(event,stack) {
+    if (!stack || dragActive || rightDrag) return;
+    // Suppress the browser's delayed title bubble while our tooltip is visible.
+    if (event.currentTarget) event.currentTarget.title='';
+    const {name,category,description,stats}=game.getItemSummary(stack.id,stack);
+    byId('tip-name').textContent=name;
+    byId('tip-category').textContent=category;
+    byId('tip-description').textContent=description;
+    byId('tip-stats').textContent=stats.join('\n');
+    tooltip.hidden=false;
+    positionTooltip(event);
+  }
   function renderPicker() {
+    tooltip.hidden=true;
     const active=document.activeElement;
     const key=active && picker.contains(active) && active.dataset.focusKey;
     cursorIcon.hidden=!cursorStack;
@@ -449,6 +498,11 @@
     const button=(parent,stack,action,number)=>{
       const b=document.createElement('button');
       paint(b,stack,number);
+      const title=b.title;
+      b.addEventListener('mouseleave',()=>{
+        if (stack) b.title=title;
+        tooltip.hidden=true;
+      });
       b.onclick=action;
       b.dataset.focusKey=`${parent}-${byId(parent).children.length}`;
       byId(parent).append(b);
@@ -534,11 +588,12 @@
         rightDrag.add(key);
         interact(kind,index,true,true);
       };
-      b.addEventListener('mouseenter',visit);
+      b.addEventListener('mouseenter',event=>{ showTooltip(event,stack); visit(event); });
       b.addEventListener('mousemove',visit);
       b.draggable=Boolean(stack && !cursorStack);
       b.addEventListener('dragstart',event=>{
         if (!b.draggable) return;
+        tooltip.hidden=true;
         dragPayload={kind,index};
         dragActive=true;
         dragging=b;
@@ -609,7 +664,9 @@
       draggable(b,'grid',k,cells[k]);
     });
     const match=furnace?Crafting.smeltOnce(...cells):Crafting.matchGrid(cells,size);
-    button('output',match?.result,()=>produce(match.result)).disabled=!match;
+    const output=button('output',match?.result,()=>produce(match.result));
+    output.disabled=!match;
+    output.addEventListener('mouseenter',event=>showTooltip(event,match?.result));
     byId('recipe-title').textContent=furnace?'Smelting':'Quick craft';
     const choices=byId('choices');
     if (furnace) {
@@ -686,7 +743,7 @@
     saveNow(false);
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     play.disabled = true;
-    picker.hidden=death.hidden=true;
+    picker.hidden=death.hidden=resumeHint.hidden=true;
     overlay.hidden = false;
     state.setPhase(PHASES.LOST);
     showStatus('The graphics context was lost. Reload to start again.');
@@ -706,11 +763,15 @@
   });
 
   const locked = () => document.pointerLockElement === canvas;
+  const resumeHint=byId('resume-hint');
   function lockError() {
-    showStatus('Mouse capture was unavailable. Click to try again.');
+    if (locked() || transitioning || state.phase===PHASES.LOST || state.phase===PHASES.DEAD || !picker.hidden) return;
+    overlay.hidden=true;
+    resumeHint.hidden=false;
   }
 
-  play.addEventListener('click', () => {
+  function requestLock() {
+    if (play.disabled || locked()) return;
     clearResetArm();
     clearSeedDiscard();
     if (!canvas.requestPointerLock) {
@@ -723,6 +784,11 @@
     } catch {
       lockError();
     }
+  }
+  play.addEventListener('click',requestLock);
+  canvas.addEventListener('click',()=>{ if (!resumeHint.hidden) requestLock(); });
+  overlay.addEventListener('click',event=>{
+    if (event.target===overlay && state.phase===PHASES.PAUSED) requestLock();
   });
 
   saveButton.addEventListener('click', async () => {
@@ -774,9 +840,6 @@
   });
 
   seedInput.addEventListener('input', clearSeedDiscard);
-  seedForm.addEventListener('keydown', event => {
-    if (event.key === 'Escape') clearSeedDiscard();
-  });
   seedForm.addEventListener('submit', async event => {
     event.preventDefault();
     if (transitioning || state.phase === PHASES.LOST) return;
@@ -818,6 +881,7 @@
     stopMining();
     if (state.phase === PHASES.LOST || state.phase===PHASES.DEAD || !picker.hidden) return;
     const active = locked();
+    resumeHint.hidden=true;
     overlay.hidden = active;
     crosshair.hidden = !active;
     if (active) {
@@ -851,16 +915,43 @@
     cursorIcon.style.top=event.clientY+'px';
   }
   document.addEventListener('mousemove', event => {
-    if (!picker.hidden) return positionCursor(event);
+    if (!picker.hidden) {
+      if (!tooltip.hidden) positionTooltip(event);
+      return positionCursor(event);
+    }
     if (!locked()) return;
-    player.yaw += clamp(event.movementX, -200, 200) * 0.0024;
-    player.pitch = clamp(player.pitch - clamp(event.movementY, -200, 200) * 0.0024, -1.55, 1.55);
+    const speed=.0024*settings.sensitivity;
+    player.yaw += clamp(event.movementX, -200, 200) * speed;
+    player.pitch = clamp(player.pitch - clamp(event.movementY, -200, 200) * speed, -1.55, 1.55);
   });
 
   document.addEventListener('keydown', event => {
     if (!picker.hidden) {
       if (event.repeat) return;
       if (event.code==='KeyE' || event.code==='Escape') closePicker();
+      return;
+    }
+    if (state.phase===PHASES.LOST || !death.hidden || transitioning) return;
+    if (event.code==='Escape' && !locked() && !event.repeat) {
+      event.preventDefault();
+      if (!resumeHint.hidden) {
+        resumeHint.hidden=true;
+        overlay.hidden=false;
+        return;
+      }
+      if (overlay.hidden) return;
+      const active=document.activeElement;
+      const editing=active===seedInput || active?.matches?.('input,select');
+      if (editing) active.blur();
+      if (editing || resetArmed || pendingDiscardSeed!==null) {
+        clearResetArm();
+        clearSeedDiscard();
+      } else requestLock();
+      return;
+    }
+    if (event.code==='F3') {
+      event.preventDefault();
+      if (!event.repeat) { setHud(!settings.showHud); saveSettings(); }
       return;
     }
     if (!locked()) return;
@@ -989,18 +1080,20 @@
 
   function streamChunks() {
     const cx = chunkCoord(player.position[0]), cz = chunkCoord(player.position[2]);
-    if (centerX !== cx || centerZ !== cz) {
+    const radius=settings.renderDistance;
+    if (centerX !== cx || centerZ !== cz || streamedRadius!==radius) {
+      streamedRadius=radius;
       centerX = cx;
       centerZ = cz;
       nearby = [];
-      for (let dz = -RADIUS; dz <= RADIUS; dz++) {
-        for (let dx = -RADIUS; dx <= RADIUS; dx++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        for (let dx = -radius; dx <= radius; dx++) {
           nearby.push({ x: cx + dx, z: cz + dz, distance: dx * dx + dz * dz });
         }
       }
       nearby.sort((a, b) => a.distance - b.distance);
       for (const chunk of world.chunks.values()) {
-        if (Math.max(Math.abs(chunk.cx - cx), Math.abs(chunk.cz - cz)) > RADIUS) {
+        if (Math.max(Math.abs(chunk.cx - cx), Math.abs(chunk.cz - cz)) > radius) {
           renderer.dispose(chunk);
           world.unload(chunk.cx, chunk.cz);
         }
@@ -1033,7 +1126,7 @@
         const step=Math.min(dt,.05);
         world.tickFluids(step);
         weather.update(step);
-        animals.update(player.position,step,player,loot);
+        animals.update(player.position,step,player,loot,{playSeconds:state.playSeconds,heldItemId:held()?.id});
         player.update(world, keys, dt);
         if (holding && player.hp) mine(step);
         drops.update(player.position,step,d=>{
@@ -1051,6 +1144,11 @@
       }
       streamChunks();
       const eye = player.eye();
+      if (settings.showHud) {
+        const [x,y,z]=player.position.map(Math.floor);
+        const text=`${world.biomeAt(x,z).name} · ${game.Combat.getTimeOfDayLabel(state.playSeconds)} · X ${x}  Y ${y}  Z ${z}`;
+        if (info.textContent!==text) info.textContent=text;
+      }
       const liquid=game.liquidAt(world,eye);
       hearts.style.setProperty('--hp',player.hp*5+'%');
       const defense=game.getArmorDefense(state.armor);
@@ -1065,7 +1163,8 @@
       bubbles.textContent=liquid===WATER?'◉'.repeat(Math.ceil(player.air)):'';
       flash.style.opacity=player.flash;
       renderer.draw(world,eye,player.yaw,player.pitch,locked()?player.target(world):null,liquid,animals.entities,
-        {weather,drops:drops.drops,time:state.playSeconds,mining:miningTarget,hand:currentHandState()});
+        {weather,drops:drops.drops,time:state.playSeconds,mining:miningTarget,hand:currentHandState(),
+          fov:settings.fov,renderDistance:settings.renderDistance,projectiles:animals.projectiles});
     }
     requestAnimationFrame(frame);
   }

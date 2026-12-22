@@ -1,6 +1,10 @@
 # VoxelCraft
 
-VoxelCraft is a first-person survival sandbox with 27 building blocks, seeded terrain, snowy peaks, underground ores, lava pools and unbreakable bedrock. Fight hostile creatures, hunt animals and collect dropped items by walking near them. Solid walls block pickup. Uncollected drops disappear after five minutes.
+VoxelCraft is a first-person survival sandbox. Each seeded world is 112 blocks tall, with water at level 36. Explore Plains, Forest, Desert, Snowy Peaks, Taiga and Swamp. Three-dimensional cave systems cut through ore bands down to lava pools and unbreakable bedrock.
+
+A day lasts ten minutes of play. Watch for mobs at night and under cover. Skeletons shoot arrows, zombies chase you, and both burn in direct sunlight. Spiders in bright daylight leave you alone unless provoked. Animals travel in groups and flee when attacked. Hold an apple to lure nearby animals, or bread for all except chickens.
+
+Walk near drops to pick them up. Solid walls block pickup. Uncollected drops disappear after five minutes. The hotbar describes the selected item. Hover over an item in the inventory, crafting grid, furnace, output or armor slots to see its use and stats, including remaining durability.
 
 Use the inventory’s 2×2 grid for simple recipes. Place a crafting table for a 3×3 grid, or put an ingredient above fuel in a furnace to smelt ore or cook food. Pickaxes, axes, shovels and swords wear out with use. Watch the durability bar under each tool.
 
@@ -22,12 +26,14 @@ The menu shows the storage engine. **SQLite** uses bundled sql.js 1.17.0 and Ind
 
 Inventory, hunger, dropped items and weather also persist per seed. If another tab saves or resets your world, reload before continuing to play.
 
-The bundled pixel art uses Minecraft 1.20 texture filenames. Official Minecraft textures are not bundled. To use your own pack, set `window.VoxelCraft.textureCdnBase` to its base URL (including the trailing slash) before `js/textures.js` loads. Each remote request falls back to `assets/textures/` on error or after four seconds. Procedural icons remain visible if both sources fail.
+The GitHub ZIP and clone include all block and item PNGs in `assets/textures/`. Extract the whole folder to keep the paths intact. The bundled pixel art uses Minecraft 1.20 filenames. Official Minecraft textures are not bundled. To use your own pack, set `window.VoxelCraft.textureCdnBase` to its base URL (including the trailing slash) before `js/textures.js` loads. Each remote request falls back to the bundled art on error or after four seconds. Procedural icons remain visible if the browser blocks image access.
+
+**Settings** in the pause menu control render distance (3–6 chunks, default 5), mouse sensitivity (0.5–2×, default 1×), field of view (60–100°, default 75°) and the world information bar (on by default). Preferences apply across seeds and persist in `voxelcraft.settings.v1` when local storage is available.
 
 Run the full suite, including the bundled SQLite engine:
 
 ```sh
-node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hunger.test.cjs tests/drops-weather.test.cjs tests/textures.test.cjs tests/player-interactions.test.cjs
+node --test tests/regressions.cjs tests/world-biomes.test.cjs tests/items-crafting.test.cjs tests/combat-hunger.test.cjs tests/drops-weather.test.cjs tests/textures.test.cjs tests/player-interactions.test.cjs
 ```
 
 ## Controls
@@ -45,7 +51,10 @@ node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hun
 | Right-click in inventory | Pick up half a stack, or place one carried item. Hold and drag to place one per slot or grid cell. Closing returns unused items to inventory and drops overflow nearby. |
 | Q | Drop one item from the selected stack |
 | T | Cycle through clear skies, rain and thunderstorms |
-| Esc | Close the inventory or pause and release the mouse |
+| F3 | Toggle biome, time of day and X/Y/Z coordinates |
+| Esc | Close inventory or toggle pause. In the menu, Esc first cancels a confirmation or leaves a focused input. |
+
+Clicking outside the pause menu also resumes play. If the browser temporarily blocks mouse capture, click the world when prompted. Play stays paused until the mouse is captured.
 
 ## Source
 

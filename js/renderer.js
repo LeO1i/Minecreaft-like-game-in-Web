@@ -17,6 +17,8 @@
   const VERTEX_FLOATS = 6;
   const QUAD_FLOATS = VERTEX_FLOATS * 4;
   const SKY = [0.67, 0.82, 0.89];
+  const NIGHT = [.055,.07,.19], TWILIGHT = [.98,.51,.32];
+  const FLAME=palette.push('#ff731d')-1;
   const UNDERWATER = [0.21, 0.47, 0.59];
 
   function quadIndices(quads) {
@@ -583,8 +585,8 @@
     }
 
     // Palette texels let all articulated boxes share the terrain fog shader and one draw.
-    drawAnimals(animals) {
-      if (!animals.length) return;
+    drawAnimals(animals,projectiles=[],time=0) {
+      if (!animals.length && !projectiles.length) return;
       const vertices=[];
       for (const e of animals) {
         const h=game.species[e.species].height, c=Math.cos(e.yaw),s=Math.sin(e.yaw);
@@ -596,6 +598,14 @@
           }
         };
         const stride=e.moving ? Math.sin(e.walk)*.12 : 0;
+        if (e.burning) {
+          for (let i=0;i<7;i++) {
+            const angle=i*Math.PI*2/7, flicker=Math.sin(time*16+i*5);
+            const x=.22*Math.cos(angle), z=.22*Math.sin(angle);
+            box(x,.08,z,.12,.64+.23*flicker,.12,FLAME);
+            box(x,.08,z,.14,.36+.14*flicker,.14,3);
+          }
+        }
         if (e.species==='spider') {
           box(0,.23,.25,.85,.57,.86,11);
           box(0,.22,-.4,.65,.47,.56,11);
@@ -637,6 +647,22 @@
           box(0,.69,-.7,.21,.1,.2,3);
           box(0,.54,-.68,.11,.15,.08,4);
         } else if (pig || cow) box(0,.6,-.68,.28,.15,.1,pig?8:2);
+      }
+      for (const {x,y,z,vx,vy,vz} of projectiles) {
+        // Rotate the shaft, tip and feathers with the arrow's current trajectory.
+        const yaw=Math.atan2(vx,vz), pitch=Math.atan2(vy,Math.hypot(vx,vz));
+        const c=Math.cos(yaw), s=Math.sin(yaw), cp=Math.cos(pitch), sp=Math.sin(pitch);
+        const segment=(offset,length,width,color)=>{
+          for (const face of FACES) for (const [i,j,k] of face.points) {
+            const a=(i-.5)*width, b=(j-.5)*width, d=offset+k*length;
+            const forward=d*cp-b*sp;
+            vertices.push(x+a*c+forward*s,y+b*cp+d*sp,z-a*s+forward*c,
+              (color+.5)/ATLAS,1-.5/ATLAS,face.shade);
+          }
+        };
+        segment(-.4,.7,.045,0);
+        segment(.3,.12,.105,10);
+        segment(-.41,.14,.09,1);
       }
       this.drawDynamic(vertices);
     }
@@ -777,11 +803,18 @@
       }
       gl.viewport(0, 0, width, height);
       const lava=underwater===game.LAVA;
-      const atmosphere=underwater?null:extras.weather?.getAtmosphere(SKY);
-      const sky = lava ? [.72,.22,.05] : underwater ? UNDERWATER : atmosphere?.sky??SKY;
+      const daylight=game.Combat?.getDaylightFactor(extras.time??0)??1;
+      const warmth=.85*Math.exp(-45*(daylight-.5)**2);
+      const baseSky=SKY.map((day,i)=>{
+        const channel=NIGHT[i]+(day-NIGHT[i])*daylight;
+        return channel+(TWILIGHT[i]-channel)*warmth;
+      });
+      const atmosphere=underwater?null:extras.weather?.getAtmosphere(baseSky);
+      const sky = lava ? [.72,.22,.05] : underwater ? UNDERWATER : atmosphere?.sky??baseSky;
       gl.clearColor(...sky, 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      const projection = game.perspective(70 * Math.PI / 180, width / height, 0.065, 120);
+      const horizon=(extras.renderDistance??5)*SIZE;
+      const projection = game.perspective((extras.fov??75)*Math.PI/180, width/height, .065, horizon+SIZE);
       const matrix = this.matrix = game.multiply(projection, game.view(eye, yaw, pitch));
       const planes = game.frustum(matrix);
       const visible = [];
@@ -792,11 +825,14 @@
         }
       }
 
-      const fog=lava ? [.5,6] : underwater ? [1,19] : [atmosphere?.fogNear??23,atmosphere?.fogFar??46];
-      const lightScale=atmosphere?.lightScale??1;
+      // Extend clear views to the chunk boundary, retaining dense storm fog.
+      const clear=1-(extras.weather?.intensity??0);
+      const fog=lava ? [.5,6] : underwater ? [1,19] :
+        [(atmosphere?.fogNear??23)+(horizon*.62-23)*clear,(atmosphere?.fogFar??46)+(horizon-46)*clear];
+      const lightScale=(atmosphere?.lightScale??1)*Math.min(1,.36+.76*daylight);
       this.useAtlasProgram(matrix,eye,sky,fog,lightScale,1);
       for (const chunk of visible) chunk.mesh.opaque.forEach(batch => this.drawBatch(batch));
-      this.drawAnimals(animals);
+      this.drawAnimals(animals,extras.projectiles,extras.time);
       if (extras.drops?.length) this.drawDrops(extras.drops,extras.time);
       if (extras.mining?.progress>0) this.drawMiningOverlay(extras.mining,matrix,eye,sky,fog,lightScale);
 

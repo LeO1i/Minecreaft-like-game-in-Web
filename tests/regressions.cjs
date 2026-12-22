@@ -26,7 +26,7 @@ test('seeded terrain, chunk seams, session edits and safe spawns', () => {
   left.dirty = false;
   const right = world.load(0, 0);
   assert(left.dirty);
-  assert.equal(right.data.length, 16 * 48 * 16);
+  assert.equal(right.data.length, 16 * V.HEIGHT * 16);
   assert.deepEqual(right.data, new V.World('check').load(0, 0).data);
   assert.notDeepEqual(right.data, new V.World('another seed').load(0, 0).data);
   assert.equal(world.getBlock(-1, 0, 0), V.BEDROCK);
@@ -413,8 +413,8 @@ test('23 buildable blocks, ore depths, bedrock, snow and lava pools',()=>{
     w.load(cx,cz).data.forEach((id,i)=>{
       const y=i>>8;
       if (!y) assert.equal(id,V.BEDROCK);
-      if (id>=14 && id<=17) assert(y<=[28,22,14,10][id-14]);
-      if (id===V.LAVA && y<20) assert(y>=3 && y<=7);
+      if (id>=14 && id<=17) assert(y<=[72,54,34,20][id-14]);
+      if (id===V.LAVA) assert(y>=3 && y<=10);
       seen.add(id);
     });
   }
@@ -815,15 +815,15 @@ test('legacy Water selection migrates to the existing eighth slot',async()=>{
   assert.deepEqual(db.record('water').hotbar,V.DEFAULT_HOTBAR);
 });
 
-test('natural highland lava flows without player edits',()=>{
+test('natural lava spreads horizontally without player edits',()=>{
   const w=new V.World('mining');
-  w.load(-10,-10);
+  w.load(-6,-6);
   assert.equal(w.editCount(),0);
-  assert.equal(w.getBlock(-153,22,-146),V.LAVA);
-  assert.equal(w.getBlock(-154,22,-146),V.AIR);
+  assert.equal(w.getBlock(-84,6,-84),V.LAVA);
+  assert.equal(w.getBlock(-85,6,-84),V.AIR);
   w.tickFluids(.65);
-  assert.equal(w.getBlock(-154,22,-146),V.LAVA);
-  assert.equal(w.getFluidLevel(-154,22,-146),1);
+  assert.equal(w.getBlock(-85,6,-84),V.LAVA);
+  assert.equal(w.getFluidLevel(-85,6,-84),1);
 });
 
 test('fallback spawn avoids stacked bedrock and creates a safe floor above lava',()=>{
@@ -885,6 +885,7 @@ async function menu({store,fetch}={}) {
   const document={createElement:element,getElementById:get,querySelector:q=>get(q.slice(1)),
     addEventListener(type,fn){this[type]=fn;},exitPointerLock(){this.pointerLockElement=null;this.pointerlockchange();}};
   get('picker').hidden=true;
+  get('death').hidden=true;
   const controls=()=>['belt','backpack','grid','output','choices'].flatMap(id=>get(id).children);
   get('picker').contains=node=>controls().includes(node);
   get('picker').querySelector=selector=>controls().find(b=>selector===`[data-focus-key="${b.dataset.focusKey}"]`);

@@ -30,15 +30,21 @@
       <progress id="mine-progress" max="1" hidden></progress>
       <progress id="cooldown" max="1" hidden></progress><strong id="hit"></strong>
     </div>
+    <div id="world-info" class="block-label"></div>
     <div id="weather-status" class="block-label"></div>
+    <div id="resume-hint" class="block-label" role="status" hidden>Click anywhere to resume mouse look</div>
     <div id="flash"></div>
     <section class="hud" aria-label="Block hotbar">
-      <p id="selected-block" class="block-label" aria-live="polite"></p>
+      <div class="block-label selection" aria-live="polite"><strong id="selected-block"></strong><span id="selected-desc"></span></div>
       <div class="vitals"><span id="armor" hidden></span><span id="hearts"></span><span id="air"></span><span id="hunger"></span></div>
       <div id="hotbar" class="hotbar"></div>
     </section>
     <section id="picker" class="overlay" hidden>
       <div id="drag-cursor" class="drag-cursor" hidden></div>
+      <div id="item-tooltip" role="tooltip" hidden>
+        <span id="tip-category" class="pill"></span><strong id="tip-name"></strong>
+        <div id="tip-description"></div><div id="tip-stats"></div>
+      </div>
       <div class="menu">
         <header><h2 id="station"></h2><button class="secondary" id="close-picker">Close (E)</button></header>
         <p id="instructions"></p>
@@ -64,6 +70,8 @@
           <span id="state-edits">0 edits</span>
           <span id="state-saved">Not saved</span>
         </div>
+        <div class="menu-columns">
+        <div>
         <button id="play" type="button" disabled>Click to play</button>
         <div class="actions">
           <button id="save-world" class="secondary" type="button">Save now</button>
@@ -77,6 +85,15 @@
           </div>
         </form>
         <p id="status" role="status" hidden></p>
+        </div>
+        <section class="settings">
+          <h2>Settings</h2>
+          <label>Render distance <output id="distance-value"></output><input type="range" id="render-distance" min="3" max="6" value="5"></label>
+          <label>Mouse sensitivity <output id="sensitivity-value"></output><input type="range" id="sensitivity" min="0.5" max="2" step="0.1" value="1"></label>
+          <label>Field of view <output id="fov-value"></output><input type="range" id="fov" min="60" max="100" value="75"></label>
+          <label><input type="checkbox" id="show-hud" checked> Coordinates &amp; biome (F3)</label>
+        </section>
+        </div>
         <dl class="controls">
           <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
           <div><dt><kbd>Space</kbd></dt><dd>Jump / swim up</dd></div>
@@ -85,7 +102,7 @@
           <div><dt><kbd>1</kbd>-<kbd>9</kbd> / Scroll</dt><dd>Select slot</dd></div>
           <div><dt><kbd>E</kbd> / <kbd>Q</kbd></dt><dd>Inventory &amp; craft / drop one</dd></div>
           <div><dt><kbd>Shift</kbd> / <kbd>T</kbd></dt><dd>Sprint / cycle weather</dd></div>
-          <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Pause / resume</dd></div>
         </dl>
       </div>
     </section>
