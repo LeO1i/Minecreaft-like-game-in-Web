@@ -1,13 +1,20 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+global.window = global;
+require('../js/math.js');
+require('../js/world.js');
+require('../js/items.js');
+require('../js/physics.js');
 require('../js/combat.js');
+require('../js/entities.js');
 require('../js/hunger.js');
 const game = globalThis.VoxelCraft;
 const { Combat: C, Hunger: H } = game;
 
 function withItems(t, defs) {
+  const original = game.getItemDef;
   game.getItemDef = id => defs[id];
-  t.after(() => { delete game.getItemDef; });
+  t.after(() => { game.getItemDef = original; });
 }
 
 function attack(options = {}) {
@@ -95,6 +102,153 @@ test('melee pauses pursuit, checks remaining cooldown without mutation and uses 
   });
   assert.equal(C.computeHostileAction({ ...zombie, species: 'spider' }, [1, 0, 0], 0).damage, 2);
   assert.equal(C.computeHostileAction({ ...zombie, species: 'skeleton' }, [2.4, 0, 0], 0).hit, true);
+});
+
+test('daylight wraps smoothly through morning, day, sunset and night', () => {
+  assert.equal(C.DAY_LENGTH, 600);
+  assert.deepEqual([0, 120, 225, 375, 600].map(C.getTimeOfDayLabel),
+    ['Morning', 'Day', 'Sunset', 'Night', 'Morning']);
+  assert.ok(C.getDaylightFactor(0) >= .85);
+  assert.ok(C.getDaylightFactor(375) < .2);
+  for (let s = 0; s < 600; s++) {
+    const f = C.getDaylightFactor(s);
+    assert.ok(f >= 0 && f <= 1 && Math.abs(f - C.getDaylightFactor(s + 1)) < .006);
+    assert.equal(f, C.getDaylightFactor(s + 600));
+  }
+});
+
+const ground = (x, y, z) => y <= 5 ? game.GRASS : game.AIR;
+function arena(getBlock = ground) {
+  const world = { getBlock, chunkAt: () => true,
+    isSolid: (x, y, z) => game.blocks[getBlock(x, y, z)].solid };
+  const m = new game.EntityManager(world);
+  m.timer = 100;
+  return m;
+}
+
+test('only night or cover permits hostile spawns; biome filters the species', () => {
+  const pos = [0, 6, 0], m = arena();
+  assert.equal(m.populate(pos, true, .45), undefined);
+  assert.ok(m.populate(pos, true, .44));
+  const cave = arena((x, y, z) => y === 10 ? game.STONE : ground(x, y, z));
+  assert.equal(cave.populate(pos, true, 1).y, 6);
+  m.world.biomeAt = () => 'desert';
+  assert.equal(m.populate(pos), undefined);
+  assert.ok(['spider', 'skeleton'].includes(m.populate(pos, true, 0).species));
+  m.world.biomeAt = () => ({ name: 'tundra' });
+  assert.equal(m.populate(pos).species, 'sheep');
+});
+
+for (const type of ['zombie', 'skeleton']) {
+  test(`${type} takes periodic sun damage only when exposed and dry`, () => {
+    for (const condition of ['day', 'night', 'roof', 'water']) {
+      const m = arena((x, y, z) => {
+        if (condition === 'roof' && y === 12) return game.STONE;
+        if (condition === 'water' && y === 6) return game.WATER;
+        return ground(x, y, z);
+      });
+      const e = m.spawn(type, .5, 6, .5), hp = e.hp;
+      const pos = [8, 6, 0];
+      for (let i = 0; i < 24; i++) m.update(pos, .05, null, null, { playSeconds: condition === 'night' ? 375 : 0 });
+      assert.equal(e.burning, condition === 'day', condition);
+      assert.equal(e.hp, condition === 'day' ? hp - 2 : hp, condition);
+      if (condition === 'water') assert.ok(e.y > 6 && e.y < 7 && e.vy === 0);
+      m.update(pos, .05, null, null, { daylight: 0 });
+      assert.equal(e.burning, false);
+    }
+  });
+}
+
+test('skeleton strafes, shoots with gravity, and knocks back only on an unobstructed hit', () => {
+  for (const wall of [true, false]) {
+    const m = arena((x, y, z) => wall && x === 4 ? game.STONE : ground(x, y, z));
+    const e = m.spawn('skeleton', .5, 6, .5), p = new game.Player([8.5, 6, .5]);
+    const hits = [];
+    const hurt = p.hurt.bind(p);
+    p.hurt = (damage, cause) => { hits.push([damage, cause]); return hurt(damage, cause); };
+    const advance = dt => m.update(p.position, dt, p, null, { daylight: 0 });
+    advance(.05);
+    assert.ok(e.z > .5);
+    assert.equal(m.projectiles.length, 1);
+    const arrow = m.projectiles[0], vy = arrow.vy;
+    assert.equal(arrow.owner, e.id);
+    advance(.1);
+    assert.ok(arrow.vy < vy && arrow.age > 0);
+    assert.equal(p.hp, 20);
+    advance(.45);
+    assert.equal(m.projectiles.length, 0);
+    assert.deepEqual(hits, wall ? [] : [[3, 'Shot by a skeleton']]);
+    assert.equal(p.hp, wall ? 20 : 17);
+    if (!wall) assert.ok(p.vx > 0 && p.verticalSpeed > 0);
+  }
+  const m = arena(), p = new game.Player([3, 6, .5]);
+  const e = m.spawn('skeleton', .5, 6, .5);
+  m.update(p.position, .05, p);
+  assert.ok(e.x < .5 && p.hp === 20);
+});
+
+test('spiders are neutral in sun until hit, leap in darkness, and climb tall walls', () => {
+  const p = new game.Player([4, 6, .5]), m = arena();
+  const spider = m.spawn('spider', .5, 6, .5);
+  m.update(p.position, .05, p);
+  assert.equal(spider.moving, false);
+  assert.ok(m.attack([3, 6.4, .5], [-1, 0, 0]));
+  m.update(p.position, .05, p);
+  assert.ok(spider.provoked > 0 && spider.moving);
+  for (const roof of [true, false]) {
+    const dark = arena((x, y, z) => roof && y === 11 ? game.STONE : ground(x, y, z));
+    const e = dark.spawn('spider', .5, 6, .5);
+    dark.update(p.position, .05, p, null, { daylight: roof ? 1 : 0 });
+    assert.ok(e.vx > 0 && e.x > .5);
+    assert.equal(e.vy, 6.2);
+  }
+  const wall = arena((x, y, z) => x === 1 && y < 10 ? game.STONE : ground(x, y, z));
+  const climber = wall.spawn('spider', .75, 6, .5);
+  for (let i = 0; i < 5; i++) wall.update(p.position, .05, p, null, { daylight: 0 });
+  assert.equal(climber.vy, 3.2);
+  assert.ok(climber.y > 6.7);
+});
+
+test('herd mates steer together and panic spreads only to nearby animals of the same species', () => {
+  const m = arena(), cow = m.spawn('cow', .5, 6, .5);
+  const near = m.spawn('cow', 5, 6, .5, { moving: true, decision: 2, yaw: 0 });
+  const far = m.spawn('cow', 9, 6, .5), pig = m.spawn('pig', 1.5, 6, .5);
+  m.update([0, 6, 3], .05);
+  assert.ok(near.x < 5);
+  assert.ok(m.attack([.5, 6.5, 3], [0, 0, -1]));
+  assert.ok(cow.flee > 0 && near.flee > 0);
+  assert.equal(far.flee, 0);
+  assert.equal(pig.flee, 0);
+});
+
+test('animals follow appropriate food and stop within reach', () => {
+  for (const type of ['cow', 'pig', 'sheep', 'chicken']) {
+    const m = arena(), e = m.spawn(type, .5, 6, .5, { decision: 2 });
+    const follow = heldItemId => m.update([6, 6, .5], .05, null, null, { heldItemId });
+    follow(game.ITEMS.BREAD);
+    assert.equal(e.x > .5, type !== 'chicken');
+    for (let i = 0; i < 60; i++) follow(game.ITEMS.APPLE);
+    assert.ok(6 - e.x > 2 && 6 - e.x <= 2.2 && !e.moving);
+  }
+});
+
+test('food and pursuit cannot lead mobs into lava or excessive drops; walls trigger steering', () => {
+  for (const type of ['pig', 'zombie']) {
+    for (const hazard of ['lava', 'cliff', 'wall']) {
+      const m = arena((x, y, z) => {
+        if (x >= 1) {
+          if (hazard === 'lava' && y === 6) return game.LAVA;
+          if (hazard === 'cliff') return y <= (type === 'pig' ? 1 : 0) ? game.STONE : game.AIR;
+          if (hazard === 'wall') return game.STONE;
+        }
+        return ground(x, y, z);
+      });
+      const p = new game.Player([6, 6, .5]), e = m.spawn(type, .5, 6, .5);
+      for (let i = 0; i < 30; i++) m.update(p.position, .05, p, null, { daylight: 0, heldItemId: game.ITEMS.APPLE });
+      assert.ok(e.x < 1 && e.y === 6 && e.hp === game.species[type].hp, `${type}: ${hazard}`);
+      assert.notEqual(e.z, .5);
+    }
+  }
 });
 
 test('state defaults and saved values are sanitized', () => {
