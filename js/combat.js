@@ -59,6 +59,9 @@
     }
   };
 
+  for (const [name,spec] of Object.entries(MOB_SPECS))
+    spec.burnsInSunlight = name==='zombie' || name==='skeleton';
+
   function getMobDrops(species, rng = Math.random) {
     const drops = MOB_SPECS[species]?.drops ?? [];
     return drops.map(({ id, min, max }) => ({

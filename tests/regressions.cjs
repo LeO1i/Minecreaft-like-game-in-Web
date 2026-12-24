@@ -26,10 +26,11 @@ test('seeded terrain, chunk seams, session edits and safe spawns', () => {
   left.dirty = false;
   const right = world.load(0, 0);
   assert(left.dirty);
-  assert.equal(right.data.length, 16 * 48 * 16);
+  assert.deepEqual([V.MIN_Y,V.MAX_Y,V.HEIGHT,V.WATER_LEVEL],[-64,319,384,62]);
+  assert.equal(right.data.length, 16 * 384 * 16);
   assert.deepEqual(right.data, new V.World('check').load(0, 0).data);
   assert.notDeepEqual(right.data, new V.World('another seed').load(0, 0).data);
-  assert.equal(world.getBlock(-1, 0, 0), V.BEDROCK);
+  assert.equal(world.getBlock(-1, V.MIN_Y, 0), V.BEDROCK);
   left.dirty = false;
   assert(world.setBlock(0, 40, 0, 4));
   assert(left.dirty);
@@ -47,6 +48,55 @@ test('seeded terrain, chunk seams, session edits and safe spawns', () => {
     assert.equal(generated.getBlock(x, y + 1, z), V.AIR);
     assert(generated.isSolid(x, y - 1, z));
   }
+});
+
+test('world bounds, mesh coordinates, DDA and drops cover deep mines and tall builds',()=>{
+  const world=new V.World('bounds'), c=world.load(0,0);
+  assert.equal(V.worldIndex(0,-64,0),0);
+  assert.equal(V.worldIndex(15,319,15),c.data.length-1);
+  assert(!world.setBlock(0,-64,0,V.AIR));
+  for (const y of [-65,320]) {
+    assert(!world.setBlock(0,y,0,V.DIRT));
+    assert.equal(world.getBlock(0,y,0),V.AIR);
+    assert.equal(world.getFluidLevel(0,y,0),0);
+    assert.equal(world.isSolid(0,y,0),y<0);
+  }
+  c.data.fill(0);
+  const drops=new V.DropManager(world);
+  for (const y of [-58,300]) {
+    assert(world.setBlock(2,y,3,V.GLOWSTONE));
+    assert.equal(c.data[V.worldIndex(2,y,3)],V.GLOWSTONE);
+    assert.equal(V.raycast(world,[2.5,y+3,3.5],[0,-1,0]).y,y);
+    drops.spawn(V.STONE,1,2.5,y+1.5,3.5,{vx:0,vy:0,vz:0});
+  }
+  const mesh=V.buildMesh(world,c).opaque[0];
+  assert.deepEqual(new Set(mesh.vertices.filter((_,i)=>i%6===1)),new Set([-58,-57,300,301]));
+  drops.update(null,1);
+  assert.equal(drops.drops.length,2);
+  assert.equal(new V.DropManager(world,drops.exportDrops()).drops.length,2);
+});
+
+test('camera follows facing, clears corners, passes liquids and leaves interaction rays at the eye',()=>{
+  const w=flat(),p=new V.Player([5.95,1,5.5]);p.pitch=0;
+  assert.deepEqual(V.CAMERA_MODES,['first','third-back','third-front']);
+  assert.deepEqual(V.computeCamera(w,p),{mode:'first',eye:p.eye(),yaw:0,pitch:0,distance:0});
+  w.setBlock(5,2,6,V.WATER);w.setBlock(5,2,7,V.LAVA);w.setBlock(5,2,3,V.STONE);
+  const target=p.target(w);
+  assert.equal(p.cycleCameraMode(),'third-back');
+  assert.deepEqual(V.computeCamera(w,p).eye,[5.95,2.62,9.5]);
+  w.setBlock(6,2,8,V.STONE);
+  assert.equal(V.raycastSolid(w,p.eye(),[0,0,1],4),null);
+  assert.equal(V.computeCamera(w,p).distance,2.5-.18);
+  w.setBlock(5,2,8,V.STONE);
+  assert.equal(V.raycastSolid(w,p.eye(),[0,0,1],4).distance,2.5);
+  p.cycleCameraMode();
+  assert.deepEqual(p.target(w),target);
+  assert.equal(V.computeCamera(w,p).distance,1.5-.18);
+  p.pitch=.3;
+  const front=V.computeCamera(w,p);
+  assert.equal(front.yaw,Math.PI);assert.equal(front.pitch,-.3);
+  p.respawn({spawn:()=>[1,1,1]});assert.equal(p.cameraMode,'third-front');
+  assert.equal(p.cycleCameraMode(),'first');
 });
 
 test('mesh winding, solid and water face culling, and Uint16 index bound', () => {
@@ -143,7 +193,7 @@ test('water uploads quads in global camera depth order and reuses unchanged buff
 
 test('placement against the player side cannot snap the player up on a physics tick', () => {
   const world = new V.World('placement');
-  world.load(0, 0);
+  world.load(0, 0).data.fill(V.AIR);
   const player = new V.Player([0.70075, 40, 0.5]);
   if (!V.overlapsBlock(player.position, 1, 40, 0)) world.setBlock(1, 40, 0, 3);
   assert.equal(world.getBlock(1, 40, 0), V.AIR);
@@ -210,7 +260,7 @@ test('world edit serialization, storage round-trip, sanitization and game state 
   const world = new V.World('save-test');
   world.load(0, 0);
   world.load(-1, 0);
-  assert(world.setBlock(0, 35, 0, 3));
+  assert(world.setBlock(0, 300, 0, 3));
   assert(world.setBlock(-1, 36, 0, 4));
   assert.equal(world.editCount(), 2);
 
@@ -246,7 +296,7 @@ test('world edit serialization, storage round-trip, sanitization and game state 
   assert.equal(importedCount, 2);
   restoredWorld.load(0, 0);
   restoredWorld.load(-1, 0);
-  assert.equal(restoredWorld.getBlock(0, 35, 0), 3);
+  assert.equal(restoredWorld.getBlock(0, 300, 0), 3);
   assert.equal(restoredWorld.getBlock(-1, 36, 0), 4);
 
   // Per-seed isolation
@@ -327,12 +377,12 @@ test('importing edits refreshes loaded terrain and invalidates neighboring meshe
   const original = center.data.slice();
   const mesh = {};
   center.mesh = mesh;
-  assert(world.setBlock(0, 47, 0, 3));
+  assert(world.setBlock(0, V.MAX_Y, 0, 3));
 
-  const replacementIndex = 47 * V.CHUNK_SIZE * V.CHUNK_SIZE + 1;
+  const replacementIndex = V.worldIndex(1,V.MAX_Y,0);
   assert.equal(world.importEdits({ '0,0': [[replacementIndex, 4]] }), 1);
-  assert.equal(world.getBlock(0, 47, 0), V.AIR);
-  assert.equal(world.getBlock(1, 47, 0), 4);
+  assert.equal(world.getBlock(0, V.MAX_Y, 0), V.AIR);
+  assert.equal(world.getBlock(1, V.MAX_Y, 0), 4);
   for (const chunk of world.chunks.values()) chunk.dirty = false;
 
   assert.equal(world.importEdits({}), 0);
@@ -359,9 +409,72 @@ function flat() {
   const w=new V.World('flat');
   const c=w.load(0,0);
   c.data.fill(V.AIR);
-  c.data.fill(V.GRASS,0,256);
+  const y0=-V.MIN_Y*256;
+  c.data.fill(V.GRASS,y0,y0+256);
   return w;
 }
+
+test('camera clears low ceilings and walls at the reach limit',()=>{
+  const w=flat(), p=new V.Player([5.5,1,5]);
+  p.pitch=0;
+  assert.deepEqual(V.computeCamera(w,p,'unknown'),V.computeCamera(w,p,'first'));
+  w.setBlock(5,2,9,V.STONE);
+  assert.equal(V.computeCamera(w,p,'third-back',4).distance,4-.18);
+  p.position[2]=5.5;
+  w.setBlock(5,3,5,V.STONE);
+  p.pitch=-1.3;
+  const camera=V.computeCamera(w,p,'third-back');
+  assert(camera.eye[1]<3 && camera.distance>=0 && camera.distance<.2);
+});
+
+test('swimming straight up costs exhaustion while floating is free',()=>{
+  const w=flat();
+  for (let y=1;y<=10;y++) w.setBlock(5,y,5,V.WATER);
+  for (const active of [false,true]) {
+    const p=new V.Player([5.5,3,5.5]), keys=new Set(active?['Space']:[]);
+    for (let i=0;i<120;i++) p.step(w,keys);
+    assert(Math.abs(p.hunger.exhaustion-(active ? .05 : 0))<1e-9);
+  }
+});
+
+test('lethal sunlight stops a zombie before knockback and lava damage',()=>{
+  const w=flat(), m=new V.EntityManager(w), e=m.spawn('zombie',5.5,1,5.5);
+  w.setBlock(5,1,5,V.LAVA);
+  Object.assign(e,{hp:1,fireTimer:1,fireTick:.98,burn:.48,vx:3});
+  m.step(e,.05);
+  assert.deepEqual([e.hp,e.x,e.y,e.z,e.burn],[0,5.5,1,5.5,.48]);
+});
+
+test('v1 local and SQLite edits retain world height across migration and reopen',async()=>{
+  const seed='old', local=memoryLocal(), id=V.CRAFTING_TABLE;
+  const check=s=>{
+    assert.equal(s.version,2);
+    assert.deepEqual(s.edits,{'0,0':[[82*256,id]]});
+    const w=new V.World(seed);
+    w.importEdits(s.edits); w.load(0,0);
+    assert.equal(w.getBlock(0,18,0),id);
+    assert.notEqual(w.getBlock(0,-46,0),id);
+  };
+  local.backend.setItem('voxelcraft.world.v1:old',JSON.stringify({version:1,seed,savedAt:1,
+    edits:{'0,0':[[18*256,id],[48*256,id],[-1,id]]}}));
+  const migrated=local.load(seed);
+  check(migrated);
+  assert(local.save(migrated).ok);
+  check(new V.GameStorage(local.backend).load(seed));
+
+  const SQL=await initSqlJs(), db=new SQL.Database(), fallback=new V.GameStorage(null);
+  new V.SqliteStorage(db,undefined,fallback);
+  db.run(`UPDATE meta SET value='1' WHERE key='schema_version';
+    INSERT INTO worlds(seed,saved_at,play_seconds,selected_slot,hotbar_json) VALUES ('old',1,0,1,'[]');
+    INSERT INTO block_edits VALUES ('old','0,0',4608,22,0);`);
+  const backend=indexedBackend(db.export());
+  check(new V.SqliteStorage(db,undefined,fallback).load(seed));
+  const open=()=>V.SqliteStorage.connect(SQL,backend,fallback);
+  const store=await open();
+  check(store.load(seed));
+  assert.equal(store.rows('SELECT value FROM meta WHERE key=?','schema_version')[0][0],'2');
+  check((await open()).load(seed));
+});
 
 test('real SQLite serializes writes, migrates legacy data and isolates seeds',async()=>{
   const SQL=await initSqlJs(), data=new Map();
@@ -406,19 +519,24 @@ test('real SQLite serializes writes, migrates legacy data and isolates seeds',as
   for (const table of ['worlds','world_entities','block_edits']) assert.deepEqual(restored.db.exec('SELECT * FROM '+table),[]);
 });
 
-test('23 buildable blocks, ore depths, bedrock, snow and lava pools',()=>{
+test('seeded terrain includes all ores, tapered bedrock, beaches, snow and deep lava pools',()=>{
   assert.equal(V.blocks.length,28);
   const w=new V.World('mining'), seen=new Set();
+  const layers=[0,0,0,0,0];
+  let deep=0;
   for (let cx=-5;cx<6;cx++) for (let cz=-3;cz<4;cz++) {
     w.load(cx,cz).data.forEach((id,i)=>{
-      const y=i>>8;
-      if (!y) assert.equal(id,V.BEDROCK);
-      if (id>=14 && id<=17) assert(y<=[28,22,14,10][id-14]);
-      if (id===V.LAVA && y<20) assert(y>=3 && y<=7);
+      const y=V.indexY(i);
+      if (id===V.BEDROCK) layers[y-V.MIN_Y]++;
+      if (id===V.LAVA && y<88) { assert(y>=-59 && y<=-54); deep++; }
       seen.add(id);
     });
   }
-  for (const id of [8,14,15,16,17,19,20]) assert(seen.has(id));
+  assert(deep>0);
+  assert.equal(layers.length,5);
+  assert.equal(layers[0],77*256);
+  layers.forEach((n,i)=>assert(Math.abs(n/layers[0]-(1-i/5))<.02));
+  for (const id of [1,6,7,8,13,14,15,16,17,19,20,24,25,26,27]) assert(seen.has(id),V.blocks[id].name);
   w.setBlock(2,45,2,V.BEDROCK);
   assert(!w.setBlock(2,45,2,V.AIR));
 });
@@ -482,13 +600,143 @@ test('a landed lava column spreads horizontally into water',()=>{
   assert.equal(w.getBlock(5,1,5),V.COBBLESTONE);
 });
 
+test('spawn distances are inclusive 3D spheres measured at the center of the feet',()=>{
+  const w=flat();
+  assert(Object.isFrozen(V.SPAWN_RULES));
+  for (const type of ['cow','zombie']) {
+    const allowed=(dx,dy,dz)=>V.canSpawnAt(w,type,5,1,5,[5.5+dx,1+dy,5.5+dz],
+      {timeOfDay:type==='cow'?1:.2});
+    assert(!allowed(23.9,0,0));
+    assert(!allowed(12,12,16));
+    assert(allowed(0,24,0));
+    assert(allowed(24,0,0));
+    assert(allowed(12,12,17));
+    assert(allowed(0,0,44));
+    assert(!allowed(0,1,44));
+  }
+  assert(!V.canSpawnAt(w,'constructor',5,1,5));
+  assert(!V.canSpawnAt(w,'cow',16,1,5));
+  assert(!V.canSpawnAt(w,'cow',5,V.MIN_Y,5));
+  w.setBlock(5,V.MAX_Y-2,5,V.GRASS);
+  assert(!V.canSpawnAt(w,'cow',5,V.MAX_Y-1,5));
+  assert(V.canSpawnAt(w,'pig',5,V.MAX_Y-1,5));
+});
+
+test('open sky, daylight and storm intensity govern surface and shaded spawns',()=>{
+  const w=flat(),allowed=(type,weather)=>V.canSpawnAt(w,type,5,1,5,null,weather);
+  assert(allowed('cow',{timeOfDay:.5}));
+  assert(!allowed('cow',{timeOfDay:.2}));
+  assert(!allowed('zombie'));
+  for (const type of ['clear','rain']) assert(!allowed('zombie',{type,timeOfDay:1,intensity:1}));
+  assert(!allowed('zombie',{type:'thunder',intensity:.5}));
+  assert(allowed('zombie',{type:'thunder',intensity:.8}));
+  assert(allowed('zombie',{timeOfDay:.2}));
+  w.setBlock(5,4,5,V.LEAVES);
+  assert(!allowed('cow'));
+  assert(allowed('zombie'));
+});
+
+test('hostile block light cutoff uses Manhattan distance across loaded chunk borders',()=>{
+  const w=flat(),allowed=()=>V.canSpawnAt(w,'skeleton',14,1,5);
+  w.load(1,0).data.fill(V.AIR);
+  w.setBlock(14,5,5,V.STONE);
+  assert(allowed());
+  for (const source of [V.GLOWSTONE,V.LAVA]) {
+    w.setBlock(17,3,7,source); // 3 + 2 + 2
+    assert(!allowed());
+    w.setBlock(17,3,7,V.AIR);
+    w.setBlock(17,3,8,source);
+    assert(allowed());
+    w.setBlock(17,3,8,V.AIR);
+  }
+});
+
+test('spawn floors must support mobs and only grass supports animals',()=>{
+  const w=flat(),allowed=type=>V.canSpawnAt(w,type,5,1,5,null,{timeOfDay:type==='cow'?1:0});
+  for (const id of [V.DIRT,V.STONE,V.SAND,V.SNOW,V.COBBLESTONE,V.GRAVEL,V.PLANKS,V.WOOD,V.BRICKS,V.OBSIDIAN]) {
+    assert(w.setBlock(5,0,5,id));
+    assert(allowed('zombie'));
+    assert(!allowed('cow'));
+  }
+  for (const id of [V.AIR,V.GLASS,V.LEAVES,V.WATER,V.LAVA,V.BEDROCK]) {
+    assert(w.setBlock(5,0,5,id));
+    assert(!allowed('zombie'));
+    assert(!allowed('cow'));
+  }
+});
+
+test('spawn clearance covers headroom, liquids and the full spider footprint',()=>{
+  const w=flat(),allowed=type=>V.canSpawnAt(w,type,5,1,5,null,{timeOfDay:0});
+  w.setBlock(5,2,5,V.STONE);
+  assert(!allowed('zombie'));
+  assert(!allowed('skeleton'));
+  assert(allowed('spider'));
+  w.setBlock(5,2,5,V.AIR);
+  for (const id of [V.WATER,V.LAVA,V.STONE]) {
+    w.setBlock(5,1,5,id);
+    assert(!allowed('zombie'));
+    assert(!V.canSpawnAt(w,'pig',5,1,5));
+  }
+  w.setBlock(5,1,5,V.AIR);
+  w.setBlock(4,1,4,V.WATER);
+  assert(!allowed('spider'));
+  w.setBlock(4,1,4,V.AIR);
+  for (const x of [4,6]) w.setBlock(x,1,5,V.STONE);
+  assert(!allowed('spider'));
+  assert(allowed('zombie'));
+});
+
+test('population searches below roofs and passes weather through update',t=>{
+  const w=flat(),pos=[-24.5,1,5.5];
+  t.mock.method(Math,'random',()=>0); // Always sample (-1, 5) at radius 24.
+  const chunk=w.load(-1,0);
+  chunk.data.fill(V.AIR);
+  w.setBlock(-1,0,5,V.GRASS);
+  const manager=new V.EntityManager(w);
+  assert.equal(manager.populate(pos,true),undefined);
+  assert.equal(manager.populate(pos,true,{type:'rain',timeOfDay:1}),undefined);
+  manager.update(pos,0,new V.Player(pos),null,{timeOfDay:.2});
+  assert.deepEqual(manager.entities.map(e=>e.species),['zombie']);
+  assert.equal(manager.populate(pos,true,{type:'thunder',intensity:.8}).y,1);
+  w.setBlock(-1,5,5,V.LEAVES);
+  assert.equal(manager.populate(pos,false),undefined);
+  assert.equal(manager.populate(pos,true).y,1);
+  w.setBlock(-1,0,5,V.STONE);
+  w.setBlock(-1,-12,5,V.STONE);
+  w.setBlock(-1,2,5,V.STONE);
+  w.setBlock(-1,3,5,V.STONE);
+  assert.equal(manager.populate(pos,true).y,-11);
+  w.setBlock(-1,V.MAX_Y,5,V.STONE);
+  w.setBlock(-1,V.MAX_Y-3,5,V.STONE);
+  assert.equal(manager.populate([-24.5,V.MAX_Y-2,5.5],true).y,V.MAX_Y-2);
+});
+
+test('despawn distance includes vertical separation and retains mobs at 48 blocks',()=>{
+  const manager=new V.EntityManager(flat());
+  manager.timer=1;
+  const near=manager.spawn('pig',5,1,5);
+  manager.spawn('pig',6,1,5);
+  manager.update([5,49,5],0);
+  assert.deepEqual(manager.entities,[near]);
+});
+
 test('passive spawns use loaded grass, float, burn and restore',()=>{
   const w=flat(), manager=new V.EntityManager(w);
   for (let x=-2;x<=2;x++) for(let z=-2;z<=2;z++) {
-    const c=w.load(x,z); c.data.fill(0); c.data.fill(V.GRASS,256,512);
+    const c=w.load(x,z); c.data.fill(0); c.data.fill(V.GRASS,V.worldIndex(0,1,0),V.worldIndex(0,2,0));
   }
   for(let i=0;i<4;i++) manager.populate([0,1,0]);
   assert.deepEqual(manager.entities.map(e=>e.species),['cow','pig','chicken','sheep']);
+  const mobs=new V.EntityManager(w);
+  for (let i=0;i<6;i++) {
+    assert(mobs.populate([0,1,0],true,{timeOfDay:.2}));
+    assert(mobs.populate([0,1,0]));
+  }
+  assert.equal(mobs.populate([0,1,0],true,{timeOfDay:.2}),undefined);
+  for (const e of [...manager.entities,...mobs.entities]) {
+    const distance=Math.hypot(e.x,e.y-1,e.z);
+    assert(distance>=24 && distance<=44);
+  }
   const p=manager.entities[1];
   const x=Math.floor(p.x),z=Math.floor(p.z);
   p.decision=4;
@@ -505,7 +753,7 @@ test('fall damage, recovery, water landing, drowning, lava death and respawn',()
   const w=flat(), p=new V.Player([5,10,5]);
   const run=seconds=>{for(let i=0;i<seconds*120;i++) p.update(w,new Set(),1/120);};
   run(1); assert.equal(p.hp,14);
-  run(4); assert.equal(p.hp,15);
+  run(8); assert.equal(p.hp,15); assert.equal(p.hunger.hunger,20);
   p.position=[5,10,5]; w.setBlock(5,1,5,V.WATER); run(2); assert.equal(p.hp,15);
   p.hp=20; w.setBlock(5,2,5,V.WATER); run(11); assert.equal(p.hp,18);
   run(10); assert.equal(p.cause,'Drowned');
@@ -570,6 +818,58 @@ test('sprint, exhaustion, hunger threshold, food, starvation and respawn',()=>{
   assert.equal(p.hp,20);
 });
 
+test('walking and taking damage cost no hunger during the four-second healing delay',()=>{
+  const w=flat(),p=new V.Player([8,1,12]);
+  for (let i=0;i<120;i++) p.step(w,new Set(['KeyW']));
+  p.hurt(2,'Zombie'); assert.equal(p.healDelay,4);
+  for (let i=0;i<480;i++) p.step(w,new Set());
+  assert.equal(p.healDelay,0);
+  assert.deepEqual(p.hunger,V.Hunger.createState());
+  assert.equal(p.hp,18);
+  for (let i=0;i<480;i++) p.step(w,new Set());
+  assert.equal(p.hp,19);
+  assert.equal(p.hunger.exhaustion,1);
+});
+
+test('undead ignite in daylight, take timed damage, show flickering flames and drop loot',()=>{
+  const w=flat(),m=new V.EntityManager(w),loot=[];
+  m.timer=20;
+  const zombie=m.spawn('zombie',4,1,4), skeleton=m.spawn('skeleton',6,1,4), spider=m.spawn('spider',8,1,4);
+  const draw=(e,t)=>{
+    let result;
+    V.Renderer.prototype.drawAnimals.call({drawDynamic:v=>result=v},[e],t);
+    return result;
+  };
+  const plain=draw(zombie,0);
+  const run=n=>{for(let i=0;i<n;i++) m.update([6,1,5],.05,null,s=>loot.push(s),{type:'clear',timeOfDay:1});};
+  run(19);
+  assert.equal(zombie.hp,20);assert.equal(zombie.fireTimer,7.95);
+  assert(draw(zombie,0).length>plain.length);assert.notDeepEqual(draw(zombie,0),draw(zombie,1));
+  run(1);
+  assert.deepEqual([zombie.hp,skeleton.hp,spider.hp,spider.fireTimer],[19,15,14,0]);
+  zombie.hp=skeleton.hp=1;run(20);
+  assert.deepEqual(m.entities,[spider]);assert.deepEqual(loot.map(s=>s.id),[127,106]);
+});
+
+test('night, shade and storms block ignition; rain and water extinguish burning undead',()=>{
+  const w=flat(),m=new V.EntityManager(w),e=m.spawn('skeleton',4.5,1,4.5);
+  const rain={type:'rain',intensity:.21};
+  for (const weather of [{timeOfDay:.49},rain,{type:'thunder',intensity:1}]) {
+    m.step(e,.05,weather);assert.equal(e.fireTimer,0);
+  }
+  w.setBlock(4,V.MAX_Y,4,V.LEAVES);
+  m.step(e,.05);assert.equal(e.fireTimer,0);
+  w.setBlock(4,V.MAX_Y,4,V.AIR);
+  m.step(e,.05);assert(e.fireTimer>0);
+  w.setBlock(4,4,4,V.STONE);
+  m.step(e,.05,rain);assert(e.fireTimer>0 && e.fireTimer<7.95);
+  w.setBlock(4,4,4,V.AIR);
+  m.step(e,.05,rain);assert.equal(e.fireTimer+e.fireTick,0);
+  m.step(e,.05);assert(e.fireTimer>0);
+  w.setBlock(4,1,4,V.WATER);
+  m.step(e,.05);assert.equal(e.fireTimer+e.fireTick,0);
+});
+
 test('hostile strikes, impulse, weapon hits and loot pickup',()=>{
   const w=flat(),m=new V.EntityManager(w),p=new V.Player([5,1,6]),drops=new V.DropManager(w);
   m.timer=10;
@@ -593,14 +893,14 @@ test('hostile strikes, impulse, weapon hits and loot pickup',()=>{
 
 test('streaming out a chunk leaves drops at their saved height until it reloads',()=>{
   const world=flat(), manager=new V.DropManager(world);
-  const d=manager.spawn(V.DIRT,1,2,40,2,{vy:0});
+  const d=manager.spawn(V.DIRT,1,2,300,2,{vy:0});
   world.unload(0,0);
   manager.update(null,1);
-  assert.equal(d.y,40);
+  assert.equal(d.y,300);
   assert.equal(d.age,1);
   world.load(0,0);
   manager.update(null,.1);
-  assert(d.y<40);
+  assert(d.y<300);
 });
 
 test('weather drives renderer sky, light, rain and fog with underwater override',()=>{
@@ -626,6 +926,25 @@ test('weather drives renderer sky, light, rain and fog with underwater override'
   draw(V.WATER);
   assert.deepEqual(values.fog,[1,19]);
   assert.equal(values.rain,0);
+});
+
+test('local and reopened SQLite preserve high and negative positions, fluids, drops and edits',async()=>{
+  const SQL=await initSqlJs();
+  let bytes;
+  const open=()=>new V.SqliteStorage(new SQL.Database(bytes),async data=>{bytes=data;},new V.GameStorage(null));
+  for (const y of [-58,300]) {
+    const seed='height'+y,w=new V.World(seed),state=new V.GameState({seed}),p=new V.Player([2,y,2]);
+    w.setBlock(4,y,4,V.WATER,3);w.setBlock(5,y,4,V.PLANKS);
+    const drops=new V.DropManager(w);drops.spawn(V.DIRT,1,2,y,2);
+    const snap=state.snapshot(w,p,null,null,drops);
+    for (const store of [memoryLocal(),open()]) {
+      assert((await store.save(snap)).ok);
+      const saved=(store.db?open():store).load(seed),copy=new V.World(seed);
+      assert.deepEqual(saved.player.position,p.position);assert.equal(saved.drops[0].y,y);
+      copy.importEdits(saved.edits);copy.load(0,0);
+      assert.equal(copy.getFluidLevel(4,y,4),3);assert.equal(copy.getBlock(5,y,4),V.PLANKS);
+    }
+  }
 });
 
 test('local and reopened SQLite worlds preserve survival stacks, vitals, drops, weather and edits',async()=>{
@@ -817,24 +1136,24 @@ test('legacy Water selection migrates to the existing eighth slot',async()=>{
 
 test('natural highland lava flows without player edits',()=>{
   const w=new V.World('mining');
-  w.load(-10,-10);
+  w.load(-1,3);
   assert.equal(w.editCount(),0);
-  assert.equal(w.getBlock(-153,22,-146),V.LAVA);
-  assert.equal(w.getBlock(-154,22,-146),V.AIR);
+  assert.equal(w.getBlock(-6,148,51),V.LAVA);
+  assert.equal(w.getBlock(-7,148,51),V.AIR);
   w.tickFluids(.65);
-  assert.equal(w.getBlock(-154,22,-146),V.LAVA);
-  assert.equal(w.getFluidLevel(-154,22,-146),1);
+  assert.equal(w.getBlock(-7,148,51),V.LAVA);
+  assert.equal(w.getFluidLevel(-7,148,51),1);
 });
 
 test('fallback spawn avoids stacked bedrock and creates a safe floor above lava',()=>{
   const w=new V.World('ocean');
   w.terrain=()=>5;
-  for (const [y,id] of [[17,V.LAVA],[18,V.BEDROCK],[19,V.BEDROCK],[20,V.STONE],[21,V.LAVA]]) w.setBlock(0,y,0,id);
+  for (const [y,id] of [[62,V.LAVA],[63,V.BEDROCK],[64,V.BEDROCK],[65,V.STONE],[66,V.LAVA]]) w.setBlock(0,y,0,id);
   const [x,y,z]=w.spawn().map(Math.floor);
-  assert(y>=2 && w.isSolid(x,y-1,z));
+  assert(y>=65 && w.isSolid(x,y-1,z));
   assert.equal(w.getBlock(x,y,z),V.AIR);
   assert.equal(w.getBlock(x,y+1,z),V.AIR);
-  assert.equal(w.getBlock(0,19,0),V.BEDROCK);
+  assert.equal(w.getBlock(0,64,0),V.BEDROCK);
 });
 
 test('shallow fluids have no invisible upper hitbox and report actual top distance',()=>{
@@ -914,12 +1233,12 @@ test('inventory and crafting redraws restore keyboard focus to the same slot',as
 
 test('game controls mine, craft, place and use stations, eat, drop and save',async()=>{
   const store=memoryLocal(),world=new V.World('A'),I=V.ITEMS;
-  const player=new V.Player([5.5,40.001,6.5]);
+  const player=new V.Player([5.5,250.001,6.5]);
   player.pitch=0;
   player.hunger.hunger=12;
-  world.setBlock(5,39,6,V.STONE);
-  world.setBlock(5,41,3,V.STONE);
-  world.setBlock(5,41,2,V.STONE);
+  world.setBlock(5,249,6,V.STONE);
+  world.setBlock(5,251,3,V.STONE);
+  world.setBlock(5,251,2,V.STONE);
   const state=new V.GameState({seed:'A'});
   state.inventory=Array(36).fill(null);
   [I.WOOD_PICKAXE,I.CRAFTING_TABLE,I.BREAD,I.PLANKS,I.COBBLESTONE,I.WOOD,I.DIRT,I.GRASS,I.SAND].forEach((id,i)=>{

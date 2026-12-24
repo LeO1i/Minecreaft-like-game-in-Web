@@ -1,6 +1,8 @@
 # VoxelCraft
 
-VoxelCraft is a first-person survival sandbox with 27 building blocks, seeded terrain, snowy peaks, underground ores, lava pools and unbreakable bedrock. Fight hostile creatures, hunt animals and collect dropped items by walking near them. Solid walls block pickup. Uncollected drops disappear after five minutes.
+VoxelCraft is a first- and third-person survival sandbox with 27 building blocks. Worlds extend from bedrock at Y = -64 to Y = 319, with sea level at Y = 62. Look for diamonds deep underground and emeralds in the highlands. Fight hostile creatures, hunt animals and collect dropped items by walking near them. Solid walls block pickup. Uncollected drops disappear after five minutes.
+
+Mobs follow Minecraft-style spawning rules: they appear 24–44 blocks away, counting vertical distance. Animals spawn on grass under open skies during the day. Hostile mobs spawn at night, in shade or caves, or during strong thunderstorms. Nearby glowstone and lava prevent hostile spawns.
 
 Use the inventory’s 2×2 grid for simple recipes. Place a crafting table for a 3×3 grid, or put an ingredient above fuel in a furnace to smelt ore or cook food. Pickaxes, axes, shovels and swords wear out with use. Watch the durability bar under each tool.
 
@@ -10,9 +12,9 @@ Craft helmets, chestplates, leggings and boots at a crafting table using copper,
 
 Water flows seven blocks and lava flows three. Break a source to drain its streams. Two neighboring water sources can replenish a gap. Water cools lava into obsidian or cobblestone; falling lava hitting water makes stone.
 
-Watch your hearts, hunger and air bubbles. Sprinting uses energy faster. Eat to recover hunger, keep sprinting and regenerate health. Starvation, lava, long falls and drowning cause damage. Water cushions falls. **Respawn** returns you to the world spawn with full health.
+Walking and floating cost no hunger. Sprinting, swimming, jumping and healing use energy. Eat to recover hunger, keep sprinting and regenerate health. Starvation, lava, long falls and drowning cause damage. Water cushions falls. **Respawn** returns you to the world spawn with full health.
 
-Weather cycles through clear skies, rain and thunderstorms. Storms reduce visibility and produce lightning flashes. A solid roof keeps rain out.
+Weather cycles through clear skies, rain and thunderstorms. Storms reduce visibility and produce lightning flashes. Zombies and skeletons catch fire in direct sunlight. Trees and roofs provide shade. Water and rain put out the flames.
 
 ## Run
 
@@ -35,6 +37,7 @@ node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hun
 | Input | Action |
 | --- | --- |
 | Mouse | Look |
+| F5 / V | Cycle first person, third person from behind, and third person from the front. Aim and interaction reach stay tied to the player. |
 | W / A / S / D | Move |
 | Space | Jump or swim up |
 | Left Shift | Hold while moving to sprint |

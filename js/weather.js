@@ -1,5 +1,16 @@
 (() => {
   const game = window.VoxelCraft || (window.VoxelCraft = {});
+  function openSky(world,x,y,z) {
+    const topY=(game.MIN_Y ?? 0)+game.HEIGHT;
+    const data=world.chunkAt?.(game.chunkCoord(x),game.chunkCoord(z))?.data;
+    if (data && y>=(game.MIN_Y ?? 0)) {
+      let i=game.worldIndex(game.localCoord(x),y,game.localCoord(z));
+      for (;y<topY;y++,i+=game.CHUNK_SIZE**2) if (game.blocks[data[i]].solid) return false;
+      return true;
+    }
+    while (y<topY && !world.isSolid(x,y,z)) y++;
+    return y>=topY;
+  }
   const WEATHER_TYPES = Object.freeze({ CLEAR: 'clear', RAIN: 'rain', THUNDER: 'thunder' });
   const { CLEAR, RAIN, THUNDER } = WEATHER_TYPES;
   const cycle = [CLEAR, RAIN, THUNDER];
@@ -88,9 +99,7 @@
         p.length = 0.32 + 0.36 * fraction(seed * 0.414213562);
         if (world) {
           const x = Math.floor(p.x), z = Math.floor(p.z);
-          let y = Math.floor(p.y);
-          while (y < game.HEIGHT && !world.isSolid(x, y, z)) y++;
-          if (y < game.HEIGHT) continue;
+          if (!openSky(world,x,Math.floor(p.y),z)) continue;
         }
         this.particles.push(p);
       }
@@ -102,5 +111,5 @@
     }
   }
 
-  Object.assign(game, { WeatherSystem, WEATHER_TYPES });
+  Object.assign(game, { WeatherSystem, WEATHER_TYPES, openSky });
 })();

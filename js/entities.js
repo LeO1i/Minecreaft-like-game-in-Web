@@ -3,6 +3,60 @@
   const species=game.Combat.MOB_SPECS;
   const passive=Object.keys(species).filter(key=>!species[key].hostile);
   const hostile=Object.keys(species).filter(key=>species[key].hostile);
+  const SPAWN_RULES=Object.freeze({
+    MIN_DISTANCE:24, MAX_DISTANCE:44, DESPAWN_DISTANCE:48, LIGHT_RADIUS:7,
+    HOSTILE_CAP:6, PASSIVE_CAP:16, TOTAL_CAP:20
+  });
+  const minY=game.MIN_Y??0, maxY=game.MAX_Y??game.HEIGHT-1;
+  const daylight=weather=>(weather?.timeOfDay??1)>=.5;
+  const stormDark=weather=>weather?.type==='thunder' && (weather.intensity??0)>.5;
+
+  function nearbyLight(world,x,y,z) {
+    const radius=SPAWN_RULES.LIGHT_RADIUS;
+    for (let dx=-radius;dx<=radius;dx++) {
+      const reach=radius-Math.abs(dx);
+      for (let dz=-reach;dz<=reach;dz++) {
+        const bx=x+dx,bz=z+dz,dy=reach-Math.abs(dz);
+        if (!world.chunkAt(game.chunkCoord(bx),game.chunkCoord(bz))) continue;
+        for (let by=Math.max(minY,y-dy);by<=Math.min(maxY,y+dy);by++) {
+          if (game.blocks[world.getBlock(bx,by,bz)]?.emissive) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function canSpawnAt(world,type,x,y,z,playerPos,weather=null) {
+    if (!Object.hasOwn(species,type) || !Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z)) return false;
+    const spec=species[type],mx=x+.5,mz=z+.5;
+    if (y<=minY || y+Math.ceil(spec.height)>maxY || !world.chunkAt(game.chunkCoord(x),game.chunkCoord(z))) return false;
+    if (playerPos) {
+      const distance=Math.hypot(mx-playerPos[0],y-(playerPos[1]??0),mz-playerPos[2]);
+      if (!(distance>=SPAWN_RULES.MIN_DISTANCE && distance<=SPAWN_RULES.MAX_DISTANCE)) return false;
+    }
+    const id=world.getBlock(x,y-1,z),floor=game.blocks[id];
+    if (floor?.solid!==true || floor.translucent || floor.liquid || id===game.BEDROCK || id===game.LEAVES) return false;
+    if (!spec.hostile && (id!==game.GRASS || !daylight(weather))) return false;
+
+    const radius=type==='spider' ? .65 : .25*spec.height;
+    for (let bx=Math.floor(mx-radius);bx<=Math.floor(mx+radius);bx++) {
+      for (let bz=Math.floor(mz-radius);bz<=Math.floor(mz+radius);bz++) {
+        for (let by=y;by<=Math.floor(y+spec.height-1e-8);by++) {
+          if (world.getBlock(bx,by,bz)!==game.AIR) return false;
+        }
+      }
+    }
+    const sky=game.openSky(world,x,y,z);
+    if (!spec.hostile) return sky===true;
+    if (sky && daylight(weather) && !stormDark(weather)) return false;
+    return !nearbyLight(world,x,y,z);
+  }
+  const raining = weather => (weather?.type==='rain' || weather?.type==='thunder') && weather.intensity>.2;
+  const skyAbove = (world,e) => game.openSky(world,Math.floor(e.x),Math.floor(e.y+species[e.species].height),Math.floor(e.z));
+  function isExposedToSunlight(world,e,weather,fluid) {
+    return species[e.species]?.burnsInSunlight===true && (weather?.timeOfDay??1)>=.5 && !raining(weather)
+      && (fluid??game.liquidAt(world,[e.x,e.y+.05,e.z]))!==game.WATER && skyAbove(world,e);
+  }
   class EntityManager {
     constructor(world,saved=[]) {
       this.world=world;
@@ -13,41 +67,62 @@
     }
 
     spawn(type,x,y,z,saved={}) {
-      if (this.entities.length>=20 || !Object.hasOwn(species,type)) return;
+      if (this.entities.length>=SPAWN_RULES.TOTAL_CAP || !Object.hasOwn(species,type)) return;
       const enemy=species[type].hostile;
-      if (this.entities.filter(e=>species[e.species].hostile===enemy).length >= (enemy?6:16)) return;
+      if (this.entities.filter(e=>species[e.species].hostile===enemy).length >= (enemy?SPAWN_RULES.HOSTILE_CAP:SPAWN_RULES.PASSIVE_CAP)) return;
       const animal={id:this.nextId,species:type,x,y,z,hp:species[type].hp,yaw:Math.random()*Math.PI*2,
-        vx:0,vy:0,vz:0,attackCooldown:0,fall:0,flash:0,flee:0,walk:0,moving:false,decision:Math.random()*2,burn:0,...saved};
+        vx:0,vy:0,vz:0,attackCooldown:0,fall:0,flash:0,flee:0,walk:0,moving:false,decision:Math.random()*2,
+        burn:0,fireTimer:0,fireTick:0,...saved};
       this.nextId=Math.max(this.nextId,animal.id+1);
       this.entities.push(animal);
       return animal;
     }
 
-    populate([px,,pz],enemy=false) {
+    populate(position,enemy=false,weather=null) {
+      const [px,py=0,pz]=position;
       const names=enemy?hostile:passive;
-      for (let i=0;i<24;i++) {
-        const angle=Math.random()*Math.PI*2,r=enemy?15+Math.random()*14:6+Math.random()*22;
+      const type=names[(this.nextId-1)%names.length];
+      const {MIN_DISTANCE:minR,MAX_DISTANCE:maxR}=SPAWN_RULES;
+      const low=Math.max(minY+2,Math.floor(py)-24),high=Math.min(maxY-2,Math.floor(py)+24);
+      const surfaceAllowed=!daylight(weather) || stormDark(weather);
+      if (!enemy && !daylight(weather)) return;
+      const stride=game.CHUNK_SIZE**2;
+      for (let i=0;i<32;i++) {
+        const angle=Math.random()*Math.PI*2,r=Math.sqrt(minR**2+Math.random()*(maxR**2-minR**2));
         const x=Math.floor(px+r*Math.cos(angle)),z=Math.floor(pz+r*Math.sin(angle));
-        if (!this.world.chunkAt(game.chunkCoord(x),game.chunkCoord(z))) continue;
-        for (let y=game.HEIGHT-3;y>0;y--) {
-          const b=this.world.getBlock(x,y,z);
-          if (!b) continue;
-          if (b===game.GRASS || (enemy && [game.SAND,game.SNOW,game.STONE].includes(b)))
-            return this.spawn(names[(this.nextId-1)%names.length],x+.5,y+1,z+.5);
-          break;
+        const chunk=this.world.chunkAt(game.chunkCoord(x),game.chunkCoord(z));
+        if (!chunk) continue;
+        const data=chunk.data,base=game.worldIndex(game.localCoord(x),minY,game.localCoord(z));
+        const blockAt=y=>data[base+(y-minY)*stride];
+        const valid=y=>canSpawnAt(this.world,type,x,y,z,position,weather);
+        // Even the highest two layers can shade a hostile spawn below them.
+        let top=enemy ? maxY : maxY-2;
+        while (top>minY && (enemy ? !game.blocks[blockAt(top)]?.solid : blockAt(top)===game.AIR)) top--;
+        if (top<=minY) continue;
+        if (!enemy) {
+          if (valid(top+1)) return this.spawn(type,x+.5,top+1,z+.5);
+          continue;
         }
+        // Give caves a chance even when the surface is dark enough to spawn on.
+        const surfaceFirst=surfaceAllowed && Math.random()<.5;
+        if (surfaceFirst && valid(top+1)) return this.spawn(type,x+.5,top+1,z+.5);
+        for (let y=Math.min(high,top-1);y>=low;y--) {
+          if (blockAt(y)===game.AIR && game.blocks[blockAt(y-1)]?.solid && valid(y))
+            return this.spawn(type,x+.5,y,z+.5);
+        }
+        if (surfaceAllowed && !surfaceFirst && valid(top+1)) return this.spawn(type,x+.5,top+1,z+.5);
       }
     }
 
-    update(position,dt,player,onDrop) {
+    update(position,dt,player,onDrop,weather=null) {
       this.timer-=dt;
-      if (this.timer<=0 && this.entities.length<20) {
-        this.populate(position);
-        if (player && this.entities.filter(e=>species[e.species].hostile).length<6) this.populate(position,true);
+      if (this.timer<=0 && this.entities.length<SPAWN_RULES.TOTAL_CAP) {
+        this.populate(position,false,weather);
+        if (player && this.entities.filter(e=>species[e.species].hostile).length<SPAWN_RULES.HOSTILE_CAP) this.populate(position,true,weather);
         this.timer=.9;
       }
       this.entities=this.entities.filter(e=>{
-        if (Math.hypot(e.x-position[0],e.z-position[2])>44) return false;
+        if (Math.hypot(e.x-position[0],e.y-position[1],e.z-position[2])>SPAWN_RULES.DESPAWN_DISTANCE) return false;
         if (this.world.chunkAt(game.chunkCoord(e.x),game.chunkCoord(e.z))) {
           if (player && species[e.species].hostile) {
             const action=game.Combat.computeHostileAction(e,position,dt);
@@ -64,14 +139,14 @@
               }
             }
           }
-          this.step(e,dt);
+          this.step(e,dt,weather);
           if (e.hp<=0) this.loot(e,onDrop);
         }
         return e.hp>0;
       });
     }
 
-    step(e,dt) {
+    step(e,dt,weather=null) {
       const world=this.world;
       e.flash=Math.max(0,e.flash-dt);
       e.flee=Math.max(0,e.flee-dt);
@@ -91,6 +166,20 @@
         return false;
       };
       const fluid=game.liquidAt(world,[e.x,e.y+.05,e.z]);
+      if (fluid===game.WATER || (e.fireTimer>0 && raining(weather) && skyAbove(world,e))) {
+        e.fireTimer=e.fireTick=0;
+      } else if (isExposedToSunlight(world,e,weather,fluid)) {
+        e.fireTimer=Math.max(e.fireTimer,8);
+      }
+      if (e.fireTimer>0) {
+        e.fireTick+=Math.min(dt,e.fireTimer);
+        e.fireTimer=Math.max(0,e.fireTimer-dt);
+        while (e.fireTick>=1-1e-9) {
+          e.fireTick-=1; e.hp--; e.flash=.2;
+          if (e.hp<=0) return;
+        }
+        if (!e.fireTimer) e.fireTick=0;
+      }
       e.burn=fluid===game.LAVA ? e.burn+dt : 0;
       if (e.burn>=.5) { e.hp-=4; e.flash=.2; e.burn=0; }
       const grounded=blocked(e.x,e.y-.01,e.z,e.y);
@@ -158,5 +247,5 @@
       return true;
     }
   }
-  Object.assign(game,{species,EntityManager});
+  Object.assign(game,{species,EntityManager,isExposedToSunlight,SPAWN_RULES,canSpawnAt});
 })();

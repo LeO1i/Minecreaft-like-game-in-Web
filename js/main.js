@@ -27,13 +27,16 @@
   const byId=id=>document.getElementById(id);
   const picker=byId('picker'), death=byId('death');
   const hearts=byId('hearts'), bubbles=byId('air'), flash=byId('flash');
-  hearts.textContent='♥'.repeat(10);
-  const drumsticks=Array.from({length:10},()=>{
+  const meter=(parent,symbol)=>Array.from({length:10},()=>{
     const icon=document.createElement('i');
-    icon.textContent='🍗';
-    byId('hunger').append(icon);
+    icon.textContent=symbol;
+    parent.append(icon);
     return icon;
   });
+  meter(hearts,'♥');
+  const drumsticks=meter(byId('hunger'),'🍗');
+  const cameraStatus=byId('camera-status');
+  const cameraLabels={first:'1st Person','third-back':'3rd Back','third-front':'3rd Front'};
   const RADIUS = 3;
   const AUTO_SAVE_DEBOUNCE_MS = 800;
   const AUTO_SAVE_INTERVAL_S = 10;
@@ -66,7 +69,7 @@
   let weather,drops,holding=false,mineKey='',progress=0,cooldown=1;
   let station=0,grid=[],cursorStack=null,cursorOrigin=null,rightDrag=null;
   const cursorIcon=byId('drag-cursor'), armorMeter=byId('armor');
-  armorMeter.textContent='🛡︎'.repeat(10);
+  meter(armorMeter,'🛡︎');
   document.addEventListener('contextmenu',event=>{if (!picker.hidden) event.preventDefault();});
   let dragActive=false,pendingPickerRefresh=false;
   const held=()=>state.inventory[state.selected-1];
@@ -858,12 +861,18 @@
   });
 
   document.addEventListener('keydown', event => {
+    if (event.code==='F5' && state.phase===PHASES.PLAYING) event.preventDefault();
     if (!picker.hidden) {
       if (event.repeat) return;
       if (event.code==='KeyE' || event.code==='Escape') closePicker();
       return;
     }
     if (!locked()) return;
+    if (event.code==='F5' || event.code==='KeyV') {
+      event.preventDefault();
+      if (!event.repeat) player.cycleCameraMode();
+      return;
+    }
     if (event.code==='KeyE' && !event.repeat) return openPicker();
     if (event.code==='KeyT' && !event.repeat) { weather.cycleWeather(); scheduleSave(); }
     if (event.code==='KeyQ' && !event.repeat && held()) {
@@ -988,6 +997,7 @@
   });
 
   function streamChunks() {
+    const start = performance.now();
     const cx = chunkCoord(player.position[0]), cz = chunkCoord(player.position[2]);
     if (centerX !== cx || centerZ !== cz) {
       centerX = cx;
@@ -1006,19 +1016,19 @@
         }
       }
     }
-    let loads = 2, meshes = 3;
+    let meshes = 2;
     for (const { x, z } of nearby) {
-      if (!world.chunkAt(x, z) && loads > 0) {
+      if (!world.chunkAt(x, z)) {
         world.load(x, z);
-        loads--;
+        if (performance.now() - start > 6) return;
+        break;
       }
-      if (loads === 0) break;
     }
     for (const { x, z } of nearby) {
       const chunk = world.chunkAt(x, z);
       if (chunk?.dirty) {
         renderer.rebuild(world, chunk);
-        if (--meshes === 0) break;
+        if (--meshes === 0 || performance.now() - start > 6) break;
       }
     }
   }
@@ -1033,7 +1043,7 @@
         const step=Math.min(dt,.05);
         world.tickFluids(step);
         weather.update(step);
-        animals.update(player.position,step,player,loot);
+        animals.update(player.position,step,player,loot,weather);
         player.update(world, keys, dt);
         if (holding && player.hp) mine(step);
         drops.update(player.position,step,d=>{
@@ -1050,8 +1060,10 @@
         }
       }
       streamChunks();
-      const eye = player.eye();
-      const liquid=game.liquidAt(world,eye);
+      const camera=game.computeCamera(world,player,player.cameraMode);
+      const eyeLiquid=game.liquidAt(world,player.eye()), cameraLiquid=game.liquidAt(world,camera.eye);
+      const cameraLabel=cameraLabels[camera.mode]+' · F5/V';
+      if (cameraStatus.textContent!==cameraLabel) cameraStatus.textContent=cameraLabel;
       hearts.style.setProperty('--hp',player.hp*5+'%');
       const defense=game.getArmorDefense(state.armor);
       armorMeter.hidden=!defense;
@@ -1062,10 +1074,13 @@
       byId('cooldown').hidden=!player.attackCooldown;
       byId('cooldown').value=1-player.attackCooldown/cooldown;
       byId('hit').hidden=!player.swingTimer;
-      bubbles.textContent=liquid===WATER?'◉'.repeat(Math.ceil(player.air)):'';
+      bubbles.textContent=eyeLiquid===WATER?'◉'.repeat(Math.ceil(player.air)):'';
       flash.style.opacity=player.flash;
-      renderer.draw(world,eye,player.yaw,player.pitch,locked()?player.target(world):null,liquid,animals.entities,
-        {weather,drops:drops.drops,time:state.playSeconds,mining:miningTarget,hand:currentHandState()});
+      const first=camera.mode==='first', hand=currentHandState();
+      renderer.draw(world,camera.eye,camera.yaw,camera.pitch,locked()?player.target(world):null,cameraLiquid,animals.entities,
+        {weather,drops:drops.drops,time:state.playSeconds,mining:miningTarget,hand:first?hand:null,
+          playerModel:!first && camera.distance>=.65 ? {position:player.position,yaw:player.yaw,pitch:player.pitch,walkPhase:player.walkPhase,
+            walkBob:player.walkBob,flash:player.flash,armor:state.armor,hand} : null});
     }
     requestAnimationFrame(frame);
   }

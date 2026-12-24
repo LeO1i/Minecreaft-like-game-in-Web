@@ -118,7 +118,7 @@ test('expires by age, empty count and falling below the void', () => {
   const m = new DropManager(ground);
   m.spawn(1, 1, 0, 2, 0, { age: 299 });
   m.spawn(2, 1, 0, 2, 0).count = 0;
-  m.spawn(3, 1, 0, -4, 0, still);
+  m.spawn(3, 1, 0, (game.MIN_Y??0)-4, 0, still);
   m.update(null, 1);
   assert.deepEqual(m.drops, []);
 });
@@ -126,7 +126,7 @@ test('expires by age, empty count and falling below the void', () => {
 test('save round trip omits transient fields and rejects invalid records', () => {
   const record = { itemId: 'axe', count: 1, durability: 7, x: 1, y: 2, z: 3, age: 42 };
   const m = new DropManager(ground, [null, {}, { ...record, count: -1 }, { ...record, itemId: '' },
-    { ...record, x: Infinity }, { ...record, age: 300 }, { ...record, y: -6 }, record]);
+    { ...record, x: Infinity }, { ...record, age: 300 }, { ...record, y: (game.MIN_Y??0)-6 }, record]);
   assert.deepEqual(m.exportDrops(), [record]);
   const copy = new DropManager(ground, JSON.parse(JSON.stringify(m.exportDrops())));
   assert.deepEqual(copy.exportDrops(), [record]);
@@ -197,7 +197,7 @@ test('rain stays above a roof and continues in exposed columns', () => {
   const exposed = w.getParticles(...args).filter(p => p.x >= 0 || p.y >= 11);
   assert.ok(exposed.length > 0 && exposed.length < 100);
   assert.deepEqual(w.getParticles(...args, { isSolid: (x,y) => x < 0 && y === 10 }), exposed);
-  assert.deepEqual(w.getParticles(...args, { isSolid: (_,y) => y === game.HEIGHT - 1 }), []);
+  assert.deepEqual(w.getParticles(...args, { isSolid: (_,y) => y === game.MAX_Y }), []);
 });
 
 test('rain streaks are deterministic, bounded, falling and reused across frames', () => {

@@ -62,6 +62,7 @@ async function start(storage) {
   get('game-canvas').requestPointerLock=()=>{document.pointerLockElement=get('game-canvas');document.pointerlockchange();};
   let frame,extras,now=0;
   const game={...V,SqliteStorage:{open:async()=>storage??({isAvailable:()=>false,load:()=>null})},
+    World:class extends V.World {constructor(seed){super(seed);game.world=this;}},
     GameState:class extends V.GameState {constructor(opts){super(opts);game.state=this;}},
     EntityManager:class {entities=[]; update(){} attack(){return game.hit;}},
     Player:class extends V.Player {
@@ -228,7 +229,7 @@ test('input drives timed swings, equip, mining progress and cancellation',async(
   document.mouseup({button:0});
   for (let i=0;i<5;i++) tick();
   assert.equal(tick().hand.action,'idle');
-  game.target={x:1,y:40,z:1,blockId:I.STONE,ny:1,nx:0,nz:0};
+  game.target={x:1,y:250,z:1,blockId:I.STONE,ny:1,nx:0,nz:0};
   click(0);
   const a=tick(),b=tick();
   assert.equal(a.hand.action,'mine');
@@ -324,6 +325,66 @@ test('renderer gates overlay and hand passes, restores atlas and draws the hand 
   assert.deepEqual(calls.filter(c=>c[0]==='clear'),[['clear',3],['clear',2]]);
   assert.deepEqual(calls.filter(c=>c[1]==='alpha').map(c=>c[2]),[1,.85,.52,1]);
   assert.deepEqual(draws[1],V.buildHandVertices({}));
+  const model={position:[1,2,3]};
+  draw({playerModel:model,hand:null});
+  assert.equal(draws.length,3);
+  assert.deepEqual(draws[2],V.buildPlayerVertices(model));
+});
+
+test('camera shortcuts switch render passes, suppress reload and keep ten cells per meter',async()=>{
+  const {game,document,tick,get,key}=await start();
+  game.player.position=[5.5,300,5.5]; // Clear both camera paths above the terrain.
+  game.player.hp=13;
+  assert(tick().hand);
+  assert.equal(get('camera-status').textContent,'1st Person · F5/V');
+  for (const id of ['hearts','hunger','armor']) assert.equal(get(id).children.length,10);
+  assert.equal(get('hearts').style['--hp'],'65%');
+  assert.equal(get('armor').style['--defense'],'0%');
+  for (const repeat of [false,true]) {
+    let prevented=false;
+    document.keydown({code:'F5',repeat,preventDefault(){prevented=true;}});
+    assert(prevented);
+    const back=tick();
+    assert.equal(back.hand,null);
+    assert.equal(back.playerModel.armor,game.state.armor);
+    assert.equal(back.playerModel.hand.heldId,I.WOOD_PICKAXE);
+    assert.equal(get('camera-status').textContent,'3rd Back · F5/V');
+  }
+  key('KeyV');assert(tick().playerModel);
+  assert.equal(get('camera-status').textContent,'3rd Front · F5/V');
+  key('KeyV');assert.equal(tick().playerModel,null);
+});
+
+test('a tight third-person camera hides the avatar until it clears the head',async()=>{
+  const {game,key,tick}=await start();
+  key('KeyV');
+  game.player.position=[5.5,300,5.5];
+  game.player.pitch=0;
+  game.world.setBlock(5,301,6,V.STONE);
+  assert(V.computeCamera(game.world,game.player).distance<.65);
+  const tight=tick();
+  assert.equal(tight.playerModel,null);
+  assert.equal(tight.hand,null);
+  game.world.setBlock(5,301,6,V.AIR);
+  assert(tick().playerModel);
+});
+
+test('third-person geometry articulates joints, shows armor, injury, held cubes and sprites',()=>{
+  const build=opts=>V.buildPlayerVertices({position:[0,0,0],...opts});
+  const idle=build(),ys=idle.filter((_,i)=>i%6===1);
+  assert.equal(Math.min(...ys),0);
+  assert(Math.abs(Math.max(...ys)-1.8)<1e-8);
+  for (const opts of [{yaw:1},{pitch:.7},{walkPhase:1,walkBob:.5},{flash:.1},
+    ...['attack','place','mine','eat'].map(action=>({hand:{action,actionProgress:.5}}))]) {
+    const changed=build(opts);
+    assert(changed.every(Number.isFinite));assert.notDeepEqual(changed,idle);
+  }
+  for (let tier=0;tier<4;tier++) {
+    const armored=build({armor:suit(tier)});
+    assert(armored.length>idle.length && armored.includes((20.5+tier)/256));
+  }
+  assert.equal(build({hand:{heldId:I.STONE,isBlock:true}}).length,idle.length+6*24);
+  assert.equal(build({hand:{heldId:I.BREAD}}).length,idle.length+2*24);
 });
 
 test('hand geometry uses palette, station faces and double-sided atlas items',()=>{
@@ -739,22 +800,65 @@ test('local and SQLite reload valid armor and fractional health, rejecting wrong
   }
 });
 
-test('seeded ore clusters respect every depth bound and keep emerald rare',()=>{
-  const w=new V.World('veins'), counts={}, clustered=new Set();
-  const depths={14:28,15:22,16:14,17:10,24:26,25:18,26:14,27:24};
+test('uniform and triangular height providers include endpoints and concentrate triangles near center',()=>{
+  for (const sample of [V.sampleUniformY,V.sampleTriangularY]) {
+    assert.equal(sample(()=>0,-64,16),-64);
+    assert.equal(sample(()=>.999999,-64,16),16);
+    let center=0;
+    for (let i=0;i<100;i++) for (let j=0;j<100;j++) {
+      const values=[i/100,j/100],y=sample(()=>values.shift(),0,99);
+      if (y>=25 && y<75) center++;
+    }
+    assert(Math.abs(center-(sample===V.sampleUniformY?5000:7500))<100);
+  }
+});
+
+test('seeded veins cross seams, respect depth bounds and keep emerald in highlands',()=>{
+  const w=new V.World('mining'), counts={}, vertical=new Set(), seams=new Set();
+  const depths={14:[0,319],15:[-63,319],16:[-63,32],17:[-63,16],24:[-16,112],25:[-63,64],26:[-63,15],27:[-16,319]};
+  let deep=0,shallow=0;
   for (let x=-3;x<=3;x++) for (let z=-2;z<=2;z++) {
-    const data=w.generateChunkData(x,z);
-    assert.deepEqual(data,w.generateChunkData(x,z));
+    const data=w.load(x,z).data;
+    assert.deepEqual(data,new V.World('mining').generateChunkData(x,z));
     data.forEach((id,i)=>{
       if (!depths[id]) return;
-      const y=i>>8;
-      assert(y>0 && y<=depths[id]);
+      const y=V.indexY(i), wx=x*16+i%16, wz=z*16+((i>>4)%16);
+      assert(y>=depths[id][0] && y<=depths[id][1]);
+      if (id===V.EMERALD_ORE) assert(w.terrain(wx,wz)>=82);
+      if (id===V.DIAMOND_ORE) {
+        if (y>=-59 && y<=-44) deep++;
+        if (y>=0 && y<=15) shallow++;
+      }
       counts[id]=(counts[id]??0)+1;
-      if (i%16 && data[i-1]===id) clustered.add(id);
+      if (data[i-256]===id) vertical.add(id);
+      if (i%16===0 && w.getBlock(wx-1,y,wz)===id) seams.add(id);
     });
   }
-  assert.deepEqual([...clustered].sort(),Object.keys(depths).map(Number));
+  assert.deepEqual([...vertical].sort(),Object.keys(depths).map(Number));
+  assert.deepEqual([...seams].sort(),[14,15,16,17,24,25,26]);
+  assert(deep>shallow*3);
   assert(counts[24]>counts[25] && counts[25]>counts[27] && counts[26]>counts[27]);
+});
+
+test('air discard rejects exposed coal on cliffs inside and across chunk borders',t=>{
+  const w=new V.World('cliffs');
+  // At x=0 the sole exposed neighbor lies outside this chunk; x=8 and 10 face an internal ravine.
+  w.terrain=x=>x<0 || x===9 ? 62 : 120;
+  const coal=V.ORE_DISTRIBUTIONS.find(d=>d.block===V.COAL_ORE && d.dist==='triangle');
+  const original=coal.discardAir;
+  t.after(()=>{coal.discardAir=original;});
+  coal.discardAir=0;
+  const all=w.generateChunkData(0,0);
+  coal.discardAir=1;
+  const buried=w.generateChunkData(0,0);
+  const rejected=new Set();
+  all.forEach((id,i)=>{
+    if (id!==V.COAL_ORE || V.indexY(i)<=62) return;
+    if ([0,8,10].includes(i%16)) {
+      assert.notEqual(buried[i],id); rejected.add(i%16);
+    } else assert.equal(buried[i],id);
+  });
+  assert.deepEqual(rejected,new Set([0,8,10]));
 });
 
 test('ore harvest gates, multi-drops, smelting, gold recipes and procedural tile mappings',()=>{

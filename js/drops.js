@@ -1,5 +1,6 @@
 (() => {
   const game = window.VoxelCraft || (window.VoxelCraft = {});
+  const voidY = () => (game.MIN_Y ?? 0) - 5;
   const MAX_DROPS = 128, DESPAWN_AGE = 300, PICKUP_DELAY = 0.4;
   const PICKUP_RADIUS = 1.6, MAGNET_RADIUS = 2.8, MERGE_RADIUS = 1.25, GRAVITY = 18;
   const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
@@ -12,7 +13,7 @@
       this.nextId = 1;
       if (!Array.isArray(saved)) return;
       for (const entry of saved) {
-        if (!entry || entry.age >= DESPAWN_AGE || entry.y < -5) continue;
+        if (!entry || entry.age >= DESPAWN_AGE || entry.y < voidY()) continue;
         const { itemId, count, durability, x, y, z, age } = entry;
         this.spawn(itemId, count, x, y, z, { durability, age, vx: 0, vy: 0, vz: 0 });
       }
@@ -95,18 +96,18 @@
       for (let i = drops.length - 1; i >= 0; i--) {
         const d = drops[i];
         d.age += dt;
-        if (d.age >= DESPAWN_AGE || d.y < -5 || d.count <= 0) {
+        if (d.age >= DESPAWN_AGE || d.y < voidY() || d.count <= 0) {
           drops.splice(i, 1);
           continue;
         }
         // Bound travel per step so a long frame cannot skip a one-block floor.
         const steps = Math.ceil(dt * 60);
-        for (let step = 0; step < steps && d.y >= -5; step++) {
+        for (let step = 0; step < steps && d.y >= voidY(); step++) {
           const active = step * dt / steps >= d.pickupDelay;
           this.move(d, dt / steps, active ? playerPos : null);
         }
         d.pickupDelay = Math.max(0, d.pickupDelay - dt);
-        if (d.y < -5) drops.splice(i, 1);
+        if (d.y < voidY()) drops.splice(i, 1);
       }
 
       for (let i = 0; i < drops.length; i++) {

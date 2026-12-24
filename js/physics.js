@@ -12,9 +12,9 @@
   const RAY_TIE_EPSILON = 1e-9;
   const STEP = 1 / 120;
 
-  function raycast(world, origin, ray, reach = 6) {
+  function raycast(world, origin, ray, reach = 6, solidOnly=false) {
     const voxel = origin.map(Math.floor);
-    const submerged = liquidAt(world,origin);
+    const submerged = solidOnly ? AIR : liquidAt(world,origin);
     const step = ray.map(Math.sign);
     const delta = ray.map(value => value === 0 ? Infinity : Math.abs(1 / value));
     const next = ray.map((value, axis) => {
@@ -27,7 +27,7 @@
     while (distance <= reach) {
       const [x, y, z] = voxel;
       const blockId = world.getBlock(x, y, z);
-      if (blockId !== AIR && blockId !== submerged) {
+      if (solidOnly ? game.blocks[blockId].solid : blockId !== AIR && blockId !== submerged) {
         const top = y + (game.blocks[blockId].liquid ? world.fluidHeight?.(x,y,z) ?? 1 : 1);
         if (origin[1]+ray[1]*distance <= top + RAY_TIE_EPSILON) {
           return { x, y, z, nx: normal[0], ny: normal[1], nz: normal[2], blockId, distance };
@@ -53,6 +53,27 @@
       }
     }
     return null;
+  }
+
+  const CAMERA_MODES=Object.freeze(['first','third-back','third-front']);
+  const THIRD_PERSON_DISTANCE=4;
+  const raycastSolid=(world,origin,ray,reach)=>raycast(world,origin,ray,reach,true);
+  function computeCamera(world,player,mode=player?.cameraMode??'first',maxDistance=THIRD_PERSON_DISTANCE) {
+    const {yaw,pitch}=player, origin=player.eye();
+    if (!CAMERA_MODES.includes(mode)) mode='first';
+    if (mode==='first') return {mode,eye:origin,yaw,pitch,distance:0};
+    const front=mode==='third-front', ray=direction(yaw,pitch).map(v=>front?v:-v);
+    const right=[Math.cos(yaw),0,Math.sin(yaw)], up=direction(yaw,pitch+Math.PI/2);
+    const clearance=.18;
+    let nearest=maxDistance+clearance, blocked=false;
+    for (const [a,b] of [[0,0],[1,1],[1,-1],[-1,1],[-1,-1]]) {
+      const start=origin.map((v,i)=>v+.12*(a*right[i]+b*up[i]));
+      const hit=raycastSolid(world,start,ray,nearest);
+      if (hit) { blocked=true; nearest=hit.distance; }
+    }
+    const distance=blocked ? Math.min(maxDistance,Math.max(0,nearest-clearance)) : maxDistance;
+    return {mode,eye:origin.map((v,i)=>v+distance*ray[i]),distance,
+      yaw:front?yaw+Math.PI:yaw,pitch:front?-pitch:pitch};
   }
 
   function bounds(position) {
@@ -94,6 +115,7 @@
   class Player {
     constructor(position) {
       this.position = position;
+      this.cameraMode='first';
       this.yaw = 0;
       this.pitch = -0.12;
       this.verticalSpeed = 0;
@@ -111,14 +133,19 @@
       this.cause='';
     }
 
-    respawn(world) { Object.assign(this,new Player(world.spawn()),{armor:this.armor}); }
+    cycleCameraMode() {
+      this.cameraMode=CAMERA_MODES[(CAMERA_MODES.indexOf(this.cameraMode)+1)%CAMERA_MODES.length];
+      return this.cameraMode;
+    }
+
+    respawn(world) { Object.assign(this,new Player(world.spawn()),{armor:this.armor,cameraMode:this.cameraMode}); }
 
     hurt(amount,cause) {
       if (!this.hp || amount<=0) return;
       const {damage}=game.applyArmorDamage(this.armor,amount,cause);
       this.hp=Math.max(0,Math.round((this.hp-damage)*1e8)/1e8);
       this.flash=.22;
-      this.healDelay=1;
+      this.healDelay=4;
       this.hunger.regenTimer=0;
       if (!this.hp) this.cause=cause;
     }
@@ -162,10 +189,11 @@
         this.hurt(2,'Drowned');
         this.drownTime=0;
       }
-      this.healDelay=Math.max(0,this.healDelay-STEP);
+      const healingPaused=hot || drowning || this.healDelay>0;
+      this.healDelay=this.healDelay<=STEP+1e-9 ? 0 : this.healDelay-STEP;
       if (game.Hunger) {
         const {heal,damage,cause}=game.Hunger.tick(this.hunger,{
-          dt:STEP,hp:this.hp,maxHp:hot || drowning || this.healDelay ? this.hp : this.maxHp,
+          dt:STEP,hp:this.hp,maxHp:healingPaused ? this.hp : this.maxHp,
           sprinting:this.sprinting,moving,jumped,swimming:wet
         });
         this.hp+=heal;
@@ -228,9 +256,9 @@
       if (walking) this.walkPhase += STEP * (this.sprinting ? 13 : 9);
       this.walkBob += (Number(walking) - this.walkBob) * STEP * 12;
       if (blocked) this.verticalSpeed = 0;
-      this.vitals(world,y-this.position[1],moving,jumped);
+      this.vitals(world,y-this.position[1],moving || Boolean(swimming && keys.has('Space')),jumped);
     }
   }
 
-  Object.assign(game, { raycast, overlapsBlock, Player, liquidAt });
+  Object.assign(game, { raycast, overlapsBlock, Player, liquidAt, CAMERA_MODES, THIRD_PERSON_DISTANCE, raycastSolid, computeCamera });
 })();

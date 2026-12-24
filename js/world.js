@@ -1,8 +1,8 @@
 (() => {
   const game = window.VoxelCraft;
   const { CHUNK_SIZE: SIZE, chunkCoord, localCoord } = game;
-  const HEIGHT = 48;
-  const WATER_LEVEL = 17;
+  const MIN_Y = -64, MAX_Y = 319, HEIGHT = MAX_Y - MIN_Y + 1;
+  const WATER_LEVEL = 62;
   const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, WOOD = 4, LEAVES = 5, SAND = 6, WATER = 7;
   const blocks = [
     { name: 'Air', solid: false },
@@ -62,8 +62,119 @@
     );
   }
 
-  const index = (x, y, z) => (y * SIZE + z) * SIZE + x;
+  const index = (x, y, z) => ((y - MIN_Y) * SIZE + z) * SIZE + x;
+  const indexY = i => MIN_Y + (i >> 8);
   const key = (x, z) => x + ',' + z;
+
+  const sampleUniformY = (rng,lo,hi) => lo + Math.floor(rng() * (hi-lo+1));
+  const sampleTriangularY = (rng,lo,hi) => lo + Math.floor((rng()+rng())*.5*(hi-lo+1));
+  const distribution = (block,dist,minY,maxY,count,size,discardAir,options) =>
+    ({block,dist,minY,maxY,count,size,discardAir,...options});
+  const ORE_DISTRIBUTIONS = [
+    distribution(game.COAL_ORE,'uniform',136,319,30,17,0),
+    distribution(game.COAL_ORE,'triangle',0,192,20,17,.5),
+    distribution(game.IRON_ORE,'triangle',80,384,90,9,0),
+    distribution(game.IRON_ORE,'triangle',-24,56,10,9,0),
+    distribution(game.IRON_ORE,'uniform',-64,72,10,4,0),
+    distribution(game.COPPER_ORE,'triangle',-16,112,16,10,0),
+    distribution(game.GOLD_ORE,'triangle',-64,32,4,9,.5),
+    distribution(game.GOLD_ORE,'uniform',-64,-48,1,9,.5,{chance:.5}),
+    distribution(game.REDSTONE_ORE,'uniform',-64,15,4,8,0),
+    distribution(game.REDSTONE_ORE,'triangle',-96,-32,8,8,0),
+    distribution(game.DIAMOND_ORE,'triangle',-144,16,7,4,.5),
+    distribution(game.DIAMOND_ORE,'triangle',-144,16,4,8,1),
+    distribution(game.DIAMOND_ORE,'triangle',-144,16,1,12,.7,{chance:1/9}),
+    distribution(game.LAPIS_ORE,'triangle',-32,32,2,7,0),
+    distribution(game.LAPIS_ORE,'uniform',-64,64,4,7,1),
+    distribution(game.EMERALD_ORE,'triangle',-16,480,36,2,0,{minTerrainHeight:82}),
+    distribution(game.GRAVEL,'uniform',-64,319,14,33,0)
+  ];
+
+  function mulberry32(seed) {
+    return () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ seed >>> 15, seed | 1);
+      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  function mixSeed(seed,x,z,n) {
+    let h=seed ^ Math.imul(x,0x9e3779b1) ^ Math.imul(z,0x85ebca77) ^ Math.imul(n,0xc2b2ae3d);
+    h=Math.imul(h ^ (h>>>16),0x85ebca6b);
+    h=Math.imul(h ^ (h>>>13),0xc2b2ae35);
+    return h ^ (h>>>16);
+  }
+
+  function highestLayer(data) {
+    const words=new Uint32Array(data.buffer,data.byteOffset,data.length/4);
+    for (let i=words.length-1;i>=0;i--) {
+      if (words[i]) return Math.floor(i*4/(SIZE*SIZE));
+    }
+    return -1;
+  }
+
+  function generateOres(world,data,cx,cz,highest) {
+    const left=cx*SIZE, top=cz*SIZE, right=left+SIZE, bottom=top+SIZE;
+    function exposed(x,y,z) {
+      for (let i=0;i<6;i++) {
+        const [dx,dy,dz]=around[i], a=x+dx,b=y+dy,c=z+dz;
+        if (a<left || a>=right || c<top || c>=bottom) {
+          if (b>Math.max(WATER_LEVEL,world.terrain(a,c))) return true;
+        } else if (b>MAX_Y || data[index(a-left,b,c-top)]===AIR) return true;
+      }
+      return false;
+    }
+    for (const [n,d] of ORE_DISTRIBUTIONS.entries()) {
+      const low=Math.max(MIN_Y+1,d.minY), high=Math.min(highest,MAX_Y,d.maxY);
+      if (low>high || highest<d.minTerrainHeight) continue;
+      const height=d.dist==='triangle'?sampleTriangularY:sampleUniformY;
+      const span=d.size/8, reach=Math.ceil(span+d.size/16+1);
+      for (let a=cx-1;a<=cx+1;a++) for (let b=cz-1;b<=cz+1;b++) {
+        const rng=mulberry32(mixSeed(world.seed,a,b,n));
+        for (let attempt=0;attempt<d.count;attempt++) {
+          if (d.chance && rng()>=d.chance) continue;
+          const ox=a*SIZE+Math.floor(rng()*SIZE), oz=b*SIZE+Math.floor(rng()*SIZE);
+          const oy=height(rng,d.minY,d.maxY);
+          // Consume the same origin stream even when only one chunk intersects the vein.
+          const seed=rng()*4294967296;
+          if (ox<left-reach || ox>=right+reach || oz<top-reach || oz>=bottom+reach ||
+              oy<low-reach || oy>high+reach) continue;
+          const random=mulberry32(seed);
+          function place(x,y,z) {
+            if (x<left || x>=right || z<top || z>=bottom || y<low || y>high) return;
+            const i=index(x-left,y,z-top);
+            if (data[i]!==STONE || (d.minTerrainHeight && world.terrain(x,z)<d.minTerrainHeight)) return;
+            // Overlapping ellipsoids must share one exposure roll per voxel.
+            if (d.discardAir && exposed(x,y,z) && sample(x,z,seed^Math.imul(y,9473))<d.discardAir) return;
+            data[i]=d.block;
+          }
+          if (d.size<=3) {
+            place(ox,oy,oz);
+            const count=1+Math.floor(random()*d.size);
+            for (let i=1;i<count;i++) {
+              const [dx,dy,dz]=around[Math.floor(random()*6)];
+              place(ox+dx,oy+dy,oz+dz);
+            }
+            continue;
+          }
+          const angle=random()*Math.PI, dx=Math.sin(angle)*span, dz=Math.cos(angle)*span;
+          const y0=oy+Math.floor(random()*3)-2, y1=oy+Math.floor(random()*3)-2;
+          for (let i=0;i<d.size;i++) {
+            const t=i/d.size, x=ox+dx*(1-2*t), z=oz+dz*(1-2*t), y=y0+(y1-y0)*t;
+            const r=((Math.sin(Math.PI*t)+1)*random()*d.size/16+1)*.5;
+            for (let vx=Math.max(left,Math.floor(x-r));vx<right && vx<=x+r;vx++)
+              for (let vz=Math.max(top,Math.floor(z-r));vz<bottom && vz<=z+r;vz++) {
+                const remaining=r*r-(vx+.5-x)**2-(vz+.5-z)**2;
+                if (remaining<=0) continue;
+                for (let vy=Math.floor(y-r);vy<=y+r;vy++)
+                  if ((vy+.5-y)**2<remaining) place(vx,vy,vz);
+              }
+          }
+        }
+      }
+    }
+  }
 
   class World {
     constructor(seed) {
@@ -75,8 +186,10 @@
     }
 
     terrain(x, z) {
-      return Math.floor(8 + 20 * noise(x / 46, z / 46, this.seed)
-        + 5 * noise(x / 13, z / 13, this.seed ^ 937));
+      const base=44+39*noise(x/70,z/70,this.seed);
+      const hills=9*noise(x/23,z/23,this.seed^937)+3*noise(x/9,z/9,this.seed^23);
+      const ridge=Math.max(0,(noise(x/62,z/62,this.seed^389)-.53)/.47);
+      return Math.min(240,Math.floor(base+hills+103*ridge*ridge));
     }
 
     chunkAt(cx, cz) {
@@ -99,6 +212,7 @@
       const existing = this.chunkAt(cx, cz);
       if (existing) return existing;
       const chunk = { cx, cz, data: this.generateChunkData(cx, cz), fluid:new Uint8Array(SIZE*HEIGHT*SIZE), dirty: true, mesh: null };
+      chunk.maxY=highestLayer(chunk.data);
       this.chunks.set(key(cx, cz), chunk);
       this.restoreFluid(chunk);
       this.dirtyNeighbors(cx, cz);
@@ -110,23 +224,29 @@
       // Wake exposed natural springs, including those across a newly loaded seam.
       const data = this.chunkAt(cx,cz).data;
       for (let i=data.indexOf(LAVA); i!==-1; i=data.indexOf(LAVA,i+1)) {
-        const x=cx*SIZE+i%SIZE, y=Math.floor(i/(SIZE*SIZE)), z=cz*SIZE+Math.floor(i/SIZE)%SIZE;
+        const x=cx*SIZE+i%SIZE, y=indexY(i), z=cz*SIZE+Math.floor(i/SIZE)%SIZE;
         if (around.some(([dx,dy,dz]) => {
           const neighbor=this.getBlock(x+dx,y+dy,z+dz);
           return neighbor===WATER || (neighbor===AIR && !this.isSolid(x+dx,y+dy,z+dz));
         })) this.wake(x,y,z);
       }
       for (const [dx,,dz] of sides) {
-        if (!this.chunkAt(cx+dx,cz+dz)) continue;
-        for (let t=0;t<SIZE;t++) for (let y=1;y<HEIGHT;y++) {
+        const neighbor=this.chunkAt(cx+dx,cz+dz);
+        if (!neighbor) continue;
+        for (let t=0;t<SIZE;t++) {
           const x=cx*SIZE+(dx ? (dx>0?SIZE:-1) : t);
           const z=cz*SIZE+(dz ? (dz>0?SIZE:-1) : t);
-          if (this.getBlock(x,y,z)===LAVA && [AIR,WATER].includes(this.getBlock(x-dx,y,z-dz))) this.wake(x,y,z);
+          const column=index(localCoord(x),MIN_Y,localCoord(z));
+          for (let y=MIN_Y+1;y<=MAX_Y;y++) {
+            if (neighbor.data[column+(y-MIN_Y)*SIZE*SIZE]!==LAVA) continue;
+            const adjacent=this.getBlock(x-dx,y,z-dz);
+            if (adjacent===AIR || adjacent===WATER) this.wake(x,y,z);
+          }
         }
       }
       for (const [i,[,level]] of this.edits.get(key(cx,cz)) || []) {
         fluid[i] = level;
-        this.wake(cx*SIZE+i%SIZE, Math.floor(i/(SIZE*SIZE)), cz*SIZE+Math.floor(i/SIZE)%SIZE);
+        this.wake(cx*SIZE+i%SIZE, indexY(i), cz*SIZE+Math.floor(i/SIZE)%SIZE);
       }
       // Resume flows that stopped at the streaming boundary.
       for (const [dx,,dz] of sides) {
@@ -134,7 +254,7 @@
         for (const [i] of neighbor || []) {
           const x=i%SIZE, z=Math.floor(i/SIZE)%SIZE;
           if ((dx && x === (dx>0?0:SIZE-1)) || (dz && z === (dz>0?0:SIZE-1)))
-            this.wake((cx+dx)*SIZE+x,Math.floor(i/(SIZE*SIZE)),(cz+dz)*SIZE+z);
+            this.wake((cx+dx)*SIZE+x,indexY(i),(cz+dz)*SIZE+z);
         }
       }
     }
@@ -142,58 +262,29 @@
     generateChunkData(cx, cz) {
       const data = new Uint8Array(SIZE * HEIGHT * SIZE);
       const startX = cx * SIZE, startZ = cz * SIZE;
+      let highest=MIN_Y;
       for (let z = 0; z < SIZE; z++) {
         for (let x = 0; x < SIZE; x++) {
           const wx=startX+x, wz=startZ+z, height = this.terrain(wx,wz);
           const pool = sample(Math.floor(wx/3),Math.floor(wz/3),this.seed^782);
           const shore = height <= WATER_LEVEL + 1;
-          for (let y = 0; y <= Math.max(height, WATER_LEVEL); y++) {
+          highest=Math.max(highest,height);
+          const lavaY=pool>.96 ? -59+Math.floor((pool-.96)*150) : null;
+          for (let y = MIN_Y; y <= Math.max(height, WATER_LEVEL); y++) {
             let block = STONE;
             if (y > height) block = WATER;
-            else if (!y) block = BEDROCK;
-            else if (y === height) block = shore ? SAND : height>=26 ? game.SNOW : height>=22 && pool<.008 ? LAVA : GRASS;
+            else if (y<MIN_Y+5 && sample(wx,wz,this.seed^Math.imul(y,3571))<1-(y-MIN_Y)/5) block=BEDROCK;
+            else if (y === height) block = shore ? SAND : height>=88 && pool<.008 ? LAVA : height>=98 ? game.SNOW : GRASS;
             else if (y >= height - 3) block = shore ? SAND : DIRT;
-            else {
-              // Keep the original vein cores stable for existing seeds.
-              const r = sample(Math.floor(wx/2),Math.floor(wz/2),this.seed ^ Math.imul(Math.floor(y/2),9473));
-              if (pool>.96 && y===3+Math.floor((pool-.96)*125)) block=LAVA;
-              else if (r<.012 && y<=10) block=game.DIAMOND_ORE;
-              else if (r<.035 && y<=14) block=game.GOLD_ORE;
-              else if (r<.08 && y<=22) block=game.IRON_ORE;
-              else if (r<.15 && y<=28) block=game.COAL_ORE;
-              else if (r<.207 && y<=26) block=game.COPPER_ORE;
-              else if (r<.226 && y<=18) block=game.LAPIS_ORE;
-              else if (r<.257 && y<=14) block=game.REDSTONE_ORE;
-              else if (r>=.257 && r<.261 && y<=24) block=game.EMERALD_ORE;
-              else if (r>.95) block=game.GRAVEL;
-            }
+            else if (y===lavaY) block=LAVA;
             data[index(x, y, z)] = block;
           }
         }
       }
-      // Grow short, irregular horizontal branches into stone only. Staying on the
-      // core's level preserves the depth limits, including next to lava pockets.
-      const branches=[];
-      for (let y=1;y<=28;y++) for (let z=0;z<SIZE;z+=2) for (let x=0;x<SIZE;x+=2) {
-        const ore=data[index(x,y,z)];
-        if (!(ore>=game.COAL_ORE && ore<=game.DIAMOND_ORE || ore>=game.COPPER_ORE && ore<=game.REDSTONE_ORE)) continue;
-        const r=sample(startX+x,startZ+z,this.seed^Math.imul(y,571));
-        const [dx,,dz]=sides[Math.floor(r*4)];
-        let px=x+(dx>0?1:0), pz=z+(dz>0?1:0);
-        if (data[index(px,y,pz)]!==ore) continue;
-        const length=1+Math.floor(r*12)%3;
-        for (let n=0;n<length;n++) {
-          px+=dx; pz+=dz;
-          if (px<0 || pz<0 || px>=SIZE || pz>=SIZE) break;
-          const i=index(px,y,pz);
-          if (data[i]!==STONE) break;
-          branches.push(i,ore);
-        }
-      }
-      // Apply together so a branch never seeds another branch in the same pass.
-      for (let i=0;i<branches.length;i+=2) data[branches[i]]=branches[i+1];
+      generateOres(this,data,cx,cz,highest);
       const trunks = [];
       const writeTreeBlock = (x, y, z, block) => {
+        if (y<MIN_Y || y>MAX_Y) return;
         if (x < 0 || z < 0 || x >= SIZE || z >= SIZE) return;
         const i = index(x, y, z);
         if (data[i] === AIR || (block === WOOD && data[i] === LEAVES)) data[i] = block;
@@ -232,12 +323,13 @@
     }
 
     getBlock(x, y, z) {
-      if (y < 0 || y >= HEIGHT) return AIR;
+      if (y < MIN_Y || y > MAX_Y) return AIR;
       const chunk = this.chunkAt(chunkCoord(x), chunkCoord(z));
       return chunk ? chunk.data[index(localCoord(x), y, localCoord(z))] : AIR;
     }
 
     getFluidLevel(x,y,z) {
+      if (y < MIN_Y || y > MAX_Y) return 0;
       return this.chunkAt(chunkCoord(x),chunkCoord(z))?.fluid[index(localCoord(x),y,localCoord(z))] || 0;
     }
 
@@ -249,7 +341,7 @@
     wake(x,y,z) {
       for (const [dx,dy,dz] of around) {
         const p=[x+dx,y+dy,z+dz];
-        if (p[1]<=0 || p[1]>=HEIGHT) continue;
+        if (p[1]<=MIN_Y || p[1]>MAX_Y) continue;
         for (const q of this.queues) q.cells.set(p.join(','),p);
       }
     }
@@ -308,7 +400,7 @@
 
     setBlock(x, y, z, block, level=0) {
       if (!validLevel(block,level)) return false;
-      if (y <= 0 || y >= HEIGHT || !blocks[block]) return false;
+      if (y <= MIN_Y || y > MAX_Y || !blocks[block]) return false;
       const cx = chunkCoord(x), cz = chunkCoord(z);
       const chunk = this.load(cx, cz);
       const lx = localCoord(x), lz = localCoord(z);
@@ -316,6 +408,7 @@
       if (blocks[chunk.data[i]].unbreakable || (chunk.data[i] === block && chunk.fluid[i]===level)) return false;
       chunk.fluid[i]=level;
       chunk.data[i] = block;
+      if (block!==AIR) chunk.maxY=Math.max(chunk.maxY,y-MIN_Y);
       let edits = this.edits.get(key(cx, cz));
       if (!edits) this.edits.set(key(cx, cz), edits = new Map());
       edits.set(i, [block,level]);
@@ -329,8 +422,8 @@
     }
 
     isSolid(x, y, z) {
-      if (y < 0) return true;
-      if (y >= HEIGHT) return false;
+      if (y < MIN_Y) return true;
+      if (y > MAX_Y) return false;
       // Keep the player inside generated terrain while streaming catches up.
       if (!this.chunkAt(chunkCoord(x), chunkCoord(z))) return true;
       return blocks[this.getBlock(x, y, z)].solid;
@@ -369,6 +462,7 @@
         const chunk = this.chunks.get(chunkKey);
         if (!chunk) continue;
         chunk.data = this.generateChunkData(chunk.cx, chunk.cz);
+        chunk.maxY=highestLayer(chunk.data);
         this.restoreFluid(chunk);
         chunk.dirty = true;
         this.dirtyNeighbors(chunk.cx, chunk.cz);
@@ -413,5 +507,6 @@
     }
   }
 
-  Object.assign(game, { HEIGHT, WATER_LEVEL, AIR, WATER, blocks, World });
+  Object.assign(game, { MIN_Y, MAX_Y, HEIGHT, WATER_LEVEL, AIR, WATER, blocks, World,
+    worldIndex:index, indexY, highestLayer, sampleUniformY, sampleTriangularY, ORE_DISTRIBUTIONS });
 })();

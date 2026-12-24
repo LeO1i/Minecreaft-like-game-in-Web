@@ -1,9 +1,13 @@
 (() => {
   const game = window.VoxelCraft;
   const { CHUNK_SIZE: SIZE, HEIGHT, blocks } = game;
+  const MIN_Y = game.MIN_Y ?? 0;
   const MAX_INDEX = SIZE * HEIGHT * SIZE;
   const MAX_HORIZONTAL_POSITION = 1e6;
-  const VERSION = 1;
+  const VERSION = 2;
+  const LEGACY_HEIGHT = 48;
+  const LEGACY_MAX_INDEX = SIZE * LEGACY_HEIGHT * SIZE;
+  const LEGACY_Y_OFFSET = (0 - MIN_Y) * SIZE * SIZE;
   const WORLD_PREFIX = 'voxelcraft.world.v1:';
   const LAST_SEED_KEY = 'voxelcraft.lastSeed.v1';
   const PHASES = Object.freeze({
@@ -39,11 +43,12 @@
   function isValidPlayerPosition(pos) {
     return Array.isArray(pos) && pos.length === 3 && pos.every(isFiniteNumber)
       && Math.abs(pos[0]) <= MAX_HORIZONTAL_POSITION
-      && pos[1] >= 0 && pos[1] <= HEIGHT + 16
+      && pos[1] >= MIN_Y && pos[1] <= MIN_Y + HEIGHT + 16
       && Math.abs(pos[2]) <= MAX_HORIZONTAL_POSITION;
   }
 
-  function sanitizeEdits(raw) {
+  function sanitizeEdits(raw, shift = 0) {
+    const limit = shift ? LEGACY_MAX_INDEX : MAX_INDEX;
     const clean = {};
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
     for (const [chunkKey, pairs] of Object.entries(raw)) {
@@ -52,9 +57,9 @@
       for (const entry of pairs) {
         if (!Array.isArray(entry) || ![2,3].includes(entry.length)) continue;
         const [idx, blockId, level=0] = entry;
-        if (Number.isInteger(idx) && idx >= 0 && idx < MAX_INDEX
+        if (Number.isInteger(idx) && idx >= 0 && idx < limit
           && Number.isInteger(blockId) && blockId >= 0 && blockId < blocks.length) {
-          if (game.validLevel(blockId,level)) validPairs.push(level ? [idx,blockId,level] : [idx,blockId]);
+          if (game.validLevel(blockId,level)) validPairs.push(level ? [idx+shift,blockId,level] : [idx+shift,blockId]);
         }
       }
       if (validPairs.length) clean[chunkKey] = validPairs;
@@ -89,7 +94,7 @@
   }
 
   function sanitizeSnapshot(raw, expectedSeed) {
-    if (!raw || typeof raw !== 'object' || raw.version !== VERSION) return null;
+    if (!raw || typeof raw !== 'object' || (raw.version !== VERSION && raw.version !== 1)) return null;
     const seed = normalizeSeed(raw.seed === undefined ? expectedSeed : raw.seed);
     if (expectedSeed !== undefined && seed !== normalizeSeed(expectedSeed)) return null;
     let selected = Number.isInteger(raw.selected) && raw.selected >= 1 && raw.selected <= 9
@@ -148,7 +153,7 @@
       playSeconds,
       selected,
       player,
-      edits: sanitizeEdits(raw.edits)
+      edits: sanitizeEdits(raw.edits, raw.version === 1 ? LEGACY_Y_OFFSET : 0)
     };
   }
 
@@ -353,7 +358,7 @@
       this.pending=Promise.resolve();
       this.seen=new Map();
       db.run(`CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-        INSERT OR IGNORE INTO meta VALUES ('schema_version','1');
+        INSERT OR IGNORE INTO meta VALUES ('schema_version','2');
         CREATE TABLE IF NOT EXISTS worlds(seed TEXT PRIMARY KEY,saved_at INTEGER NOT NULL,play_seconds REAL NOT NULL,
           selected_slot INTEGER NOT NULL,hotbar_json TEXT NOT NULL,player_x REAL,player_y REAL,player_z REAL,
           player_yaw REAL,player_pitch REAL,player_hp REAL NOT NULL DEFAULT 20);
@@ -361,6 +366,20 @@
           block_id INTEGER NOT NULL,fluid_level INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(seed,chunk_key,cell_index));
         CREATE TABLE IF NOT EXISTS world_entities(seed TEXT NOT NULL,entity_id INTEGER NOT NULL,species TEXT NOT NULL,
           x REAL NOT NULL,y REAL NOT NULL,z REAL NOT NULL,yaw REAL NOT NULL,hp REAL NOT NULL,PRIMARY KEY(seed,entity_id));`);
+      // Direct opens and every staged commit use this constructor. Upgrade all seeds together.
+      if (this.rows('SELECT value FROM meta WHERE key=?','schema_version')[0]?.[0] === '1') {
+        db.run('BEGIN');
+        try {
+          db.run('DELETE FROM block_edits WHERE cell_index < 0 OR cell_index >= ?', [LEGACY_MAX_INDEX]);
+          db.run('UPDATE block_edits SET cell_index = cell_index + ? WHERE cell_index >= 0 AND cell_index < ?',
+            [LEGACY_Y_OFFSET, LEGACY_MAX_INDEX]);
+          db.run("UPDATE meta SET value='2' WHERE key='schema_version'");
+          db.run('COMMIT');
+        } catch (error) {
+          db.run('ROLLBACK');
+          throw error;
+        }
+      }
     }
 
     commit(mutate) {

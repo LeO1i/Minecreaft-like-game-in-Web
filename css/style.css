@@ -126,9 +126,13 @@ h1 span { color: var(--leaf); }
 #play:hover { background: #ddf3aa; }
 #play:disabled { opacity: .55; cursor: default; }
 #flash { position:absolute; inset:0; background:#e3180a; opacity:0; pointer-events:none; }
-.vitals { display:flex; justify-content:space-between; font:bold min(4vw,22px) monospace; filter:drop-shadow(1px 2px 1px #14161d); }
-#hearts { background:linear-gradient(to right,#ff4148 var(--hp),#493335 var(--hp)); color:transparent; background-clip:text; -webkit-background-clip:text; }
-#air { color:#9ce8ff; }
+#selected-block { margin-bottom:24px; }
+.vitals { position:relative; display:grid; grid-template-columns:1fr 1fr; gap:16px; align-items:center; width:100%; margin-bottom:4px; filter:drop-shadow(1px 2px 1px #14161d); }
+#hearts, #hunger, #armor { display:grid; grid-template-columns:repeat(10, 1fr); align-items:center; justify-items:center; min-width:0; width:100%; line-height:1; }
+.vitals i { font-style:normal; display:block; min-width:0; line-height:1; }
+#hearts { font:700 min(3.8vw,19px)/1 monospace; background:linear-gradient(to right,#ff4148 var(--hp),#493335 var(--hp)); color:transparent; background-clip:text; -webkit-background-clip:text; }
+#hunger { font-size:min(3.2vw,16px); }
+#air { color:#9ce8ff; width:calc(50% - 8px); text-align:right; font:bold min(3.5vw,17px) monospace; }
 #death { background:#580d0d99; text-align:center; }
 #picker .menu { width:min(100%,610px); padding:clamp(8px,3vw,22px); }
 #picker h2 { margin:0; }
@@ -151,13 +155,12 @@ h1 span { color: var(--leaf); }
 .slot b {position:absolute;bottom:1px;right:2px;font:bold 12px monospace;text-shadow:1px 1px 2px black}
 .slot meter {position:absolute;bottom:1px;width:80%;height:8px}
 #weather-status {position:absolute;top:16px;right:16px;text-transform:capitalize}
+#camera-status {position:absolute;top:46px;right:16px}
 #air {position:absolute;bottom:100%;right:0}
-#armor {position:absolute;bottom:100%;left:0;font: min(3.5vw,17px) sans-serif;white-space:nowrap;background:linear-gradient(to right,#e0f4ff var(--defense),#536471 var(--defense));background-clip:text;color:transparent}
+#armor {position:absolute;bottom:100%;left:0;width:calc(50% - 8px);font:min(3.5vw,17px)/1 sans-serif;background:linear-gradient(to right,#e0f4ff var(--defense),#536471 var(--defense));background-clip:text;-webkit-background-clip:text;color:transparent}
 .armor-slots {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
 #picker .armor-slots .slot {height:46px;aspect-ratio:auto;font-size:clamp(9px,2.4vw,13px);padding:0}
 #picker .drag-cursor {position:fixed;pointer-events:none;z-index:50;left:50%;top:50%;transform:translate(-50%,-50%);width:42px;height:42px;border:none;background:none;box-shadow:none;filter:drop-shadow(2px 3px 2px #0009)}
-#hunger {font-size:min(3.6vw,17px);align-self:center;white-space:nowrap}
-#hunger i {font-style:normal}
 #crosshair progress,#hit {position:absolute;left:50%;transform:translateX(-50%);width:82px;height:6px;top:26px;accent-color:var(--leaf)}
 #cooldown {top:35px;width:54px;accent-color:#fff}
 #hit {top:-30px;text-align:center;color:#ffdc94;white-space:nowrap;font:bold 14px monospace}

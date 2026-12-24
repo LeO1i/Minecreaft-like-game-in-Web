@@ -141,8 +141,13 @@ function tick(state, dt, options = {}) {
   return H.tick(state, { dt, hp: 10, maxHp: 20, ...options });
 }
 
+test('only zombies and skeletons burn in sunlight',()=>{
+  for (const [name,spec] of Object.entries(C.MOB_SPECS))
+    assert.equal(spec.burnsInSunlight,['zombie','skeleton'].includes(name));
+});
+
 test('movement applies one rate plus jump exhaustion', () => {
-  for (const [flags, expected] of [[{}, 0], [{ moving: true }, 0.02],
+  for (const [flags, expected] of [[{}, 0], [{ moving: true }, 0], [{swimming:true},0], [{jumped:true},.05],
     [{ moving: true, swimming: true }, 0.1], [{ moving: true, sprinting: true, jumped: true }, 0.5]]) {
     const s = H.createState();
     tick(s, 2, flags);
@@ -153,10 +158,12 @@ test('movement applies one rate plus jump exhaustion', () => {
 test('regeneration carries time, charges exhaustion and stops below 18 hunger', () => {
   const s = H.createState({ hunger: 18, saturation: 0 });
   assert.equal(tick(s, 2).heal, 0);
-  assert.deepEqual(tick(s, 5), { heal: 2, damage: 0, cause: null });
+  assert.equal(H.REGEN_INTERVAL,4);
+  assert.equal(H.REGEN_EXHAUSTION,1);
+  assert.deepEqual(tick(s, 7), { heal: 2, damage: 0, cause: null });
   assert.equal(s.regenTimer, 1);
-  assert.equal(s.exhaustion, 3);
-  assert.equal(tick(s, 10).heal, 1);
+  assert.equal(s.exhaustion, 2);
+  assert.equal(tick(s, 10).heal, 2);
   assert.equal(s.hunger, 17);
   assert.equal(s.regenTimer, 0);
 });
@@ -166,7 +173,13 @@ test('healing caps at max HP and never revives a dead player', () => {
   assert.equal(tick(s, 9, { hp: 19 }).heal, 1);
   assert.equal(tick(s, 9, { hp: 20 }).heal, 0);
   assert.equal(tick(s, 9, { hp: 0 }).heal, 0);
-  assert.equal(s.exhaustion, 1.5);
+  assert.equal(s.exhaustion, 1);
+  assert.equal(tick(s,4,{hp:19.75}).heal,.25);
+  assert.equal(s.exhaustion,1.25);
+  const full=H.createState();
+  for (let i=0;i<2;i++) assert.equal(tick(full,40).heal,10);
+  assert.equal(full.saturation,0);
+  assert.equal(full.hunger,20);
 });
 
 test('starvation is lethal, capped at current HP and interrupted by food', () => {

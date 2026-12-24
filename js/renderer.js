@@ -1,6 +1,7 @@
 (() => {
   const game = window.VoxelCraft;
   const { CHUNK_SIZE: SIZE, HEIGHT, AIR, WATER, blocks } = game;
+  const MIN_Y=game.MIN_Y??0;
   const FACES = [
     { normal: [1, 0, 0], points: [[1,0,1], [1,0,0], [1,1,0], [1,1,1]], tile: 'side', shade: 0.79 },
     { normal: [-1, 0, 0], points: [[0,0,0], [0,0,1], [0,1,1], [0,1,0]], tile: 'side', shade: 0.79 },
@@ -14,6 +15,10 @@
   const MAX_QUADS = 15000;
   palette.push('#6a994d','#eee8d7','#292431','#ff1936','#228d90','#374d94');
   const SKIN=palette.push('#d8a47f')-1, SLEEVE=palette.push('#2f8a96')-1;
+  const HAIR=palette.push('#4a3222','#f0f0f0','#3c57a8')-3;
+  const armorColors={copper:'#d9784a',iron:'#bac5cb',gold:'#efb525',diamond:'#23cfc7'};
+  for (const material in armorColors) armorColors[material]=palette.push(armorColors[material])-1;
+  const FIRE=palette.push('#ff6a00','#ffd43b')-2;
   const VERTEX_FLOATS = 6;
   const QUAD_FLOATS = VERTEX_FLOATS * 4;
   const SKY = [0.67, 0.82, 0.89];
@@ -42,19 +47,40 @@
       batches.push({ vertices: new Float32Array(vertices), indices });
     };
 
-    for (let y = 0; y < HEIGHT; y++) {
+    const {data}=chunk, layer=SIZE*SIZE;
+    const nxm=world.chunkAt(chunk.cx-1,chunk.cz)?.data, nxp=world.chunkAt(chunk.cx+1,chunk.cz)?.data;
+    const nzm=world.chunkAt(chunk.cx,chunk.cz-1)?.data, nzp=world.chunkAt(chunk.cx,chunk.cz+1)?.data;
+    const solid=blocks.map(b=>b.solid && !b.translucent);
+    const neighbors=new Uint8Array(6); // Same order as FACES.
+    // Bulk data edits can bypass setBlock; refresh the upper bound before meshing.
+    chunk.maxY=game.highestLayer(data);
+    const words=new Uint32Array(data.buffer,data.byteOffset,data.length/4);
+    for (let ly = 0; ly <= chunk.maxY; ly++) {
+      const y=MIN_Y+ly, start=ly*layer;
+      let first=start/4;
+      while (first<(start+layer)/4 && !words[first]) first++;
+      if (first===(start+layer)/4) continue;
       for (let z = 0; z < SIZE; z++) {
         for (let x = 0; x < SIZE; x++) {
-          const id = chunk.data[(y * SIZE + z) * SIZE + x];
+          const offset=start+z*SIZE+x, id=data[offset];
           if (id === AIR) continue;
+          const xp=x<SIZE-1 ? data[offset+1] : nxp?.[offset-SIZE+1] ?? AIR;
+          const xm=x ? data[offset-1] : nxm?.[offset+SIZE-1] ?? AIR;
+          const yp=ly<HEIGHT-1 ? data[offset+layer] : AIR;
+          const ym=ly ? data[offset-layer] : AIR;
+          const zp=z<SIZE-1 ? data[offset+SIZE] : nzp?.[offset-layer+SIZE] ?? AIR;
+          const zm=z ? data[offset-SIZE] : nzm?.[offset+layer-SIZE] ?? AIR;
+          if (solid[id] && solid[xp] && solid[xm] && solid[yp] && solid[ym] && solid[zp] && solid[zm]) continue;
+          neighbors[0]=xp; neighbors[1]=xm; neighbors[2]=yp; neighbors[3]=ym; neighbors[4]=zp; neighbors[5]=zm;
           const wx = x0 + x, wz = z0 + z;
           const liquid = blocks[id].translucent;
           const height=blocks[id].liquid ? world.fluidHeight(wx,y,wz) : 1;
           const vertices = liquid ? liquidVertices : solidVertices;
-          for (const { normal: [nx, ny, nz], points, tile, shade } of FACES) {
-            if (y + ny < 0) continue;
-            const neighbor = world.getBlock(wx + nx, y + ny, wz + nz);
-            if (blocks[neighbor].solid && !blocks[neighbor].translucent && !(ny===1 && height<1)) continue;
+          for (let f=0;f<FACES.length;f++) {
+            const { normal: [nx, ny, nz], points, tile, shade }=FACES[f];
+            if (y + ny < MIN_Y) continue;
+            const neighbor=neighbors[f];
+            if (solid[neighbor] && !(ny===1 && height<1)) continue;
             let base=0;
             if (neighbor===id) {
               if (!blocks[id].liquid || ny) continue;
@@ -335,6 +361,56 @@
     return vertices;
   }
 
+  function buildPlayerVertices({position,yaw=0,pitch=0,walkPhase=0,walkBob=0,flash=0,armor=[],hand={}}) {
+    const vertices=[], c=Math.cos(yaw), s=Math.sin(yaw);
+    const [helmet,chest,legs,boots]=armor.map(stack=>armorColors[game.getItemDef(stack?.id)?.armor?.material]);
+    // Rotate local coordinates about the joint before applying the body's yaw.
+    function joint(pivot,angle) {
+      const co=Math.cos(angle),si=Math.sin(angle);
+      return (x,y,z,u,v,shade)=>{
+        const depth=(y-pivot)*si+z*co;
+        vertices.push(position[0]+x*c-depth*s,position[1]+pivot+(y-pivot)*co-z*si,
+          position[2]+x*s+depth*c,u,v,shade);
+      };
+    }
+    function box(vertex,x,y,z,w,h,d,color) {
+      for (const face of FACES) for (const [i,j,k] of face.points)
+        vertex(x+(i-.5)*w,y+j*h,z+(k-.5)*d,((flash>0?4:color)+.5)/ATLAS,1-.5/ATLAS,face.shade);
+    }
+    const head=joint(1.57,pitch), body=joint(0,0);
+    box(body,0,.67,0,.45,.68,.23,SLEEVE);
+    if (chest) box(body,0,.72,0,.48,.64,.27,chest);
+    box(head,0,1.35,0,.44,.44,.44,SKIN);
+    box(head,0,1.71,0,.46,.09,.46,HAIR);
+    box(head,0,1.44,.21,.45,.28,.04,HAIR);
+    box(head,0,1.43,-.222,.13,.035,.01,0);
+    if (helmet) {
+      box(head,0,1.68,0,.49,.14,.49,helmet);
+      box(head,0,1.45,.226,.49,.24,.04,helmet);
+    }
+    const stride=Math.sin(walkPhase)*walkBob*.65;
+    const progress=hand.action==='mine' && hand.minePhase ? hand.minePhase/(2*Math.PI)%1 : hand.actionProgress??0;
+    const lift=({mine:1.6,attack:1.9,place:1.25,eat:2.15}[hand.action]??0)*Math.sin(Math.PI*progress);
+    for (const side of [-1,1]) {
+      box(head,.108*side,1.57,-.222,.105,.05,.01,HAIR+1);
+      box(head,.085*side,1.57,-.229,.05,.05,.01,HAIR+2);
+      if (helmet) box(head,.228*side,1.48,0,.035,.22,.44,helmet);
+      const leg=joint(.67,side*stride), arm=joint(1.25,-side*stride+(side>0?lift:0));
+      box(leg,.112*side,.1,0,.22,.58,.225,14);
+      box(leg,.112*side,0,-.012,.22,.12,.25,6);
+      if (legs) box(leg,.112*side,.16,0,.224,.54,.26,legs);
+      if (boots) box(leg,.112*side,0,-.012,.224,.22,.28,boots);
+      box(arm,.337*side,.68,0,.216,.45,.216,SKIN);
+      box(arm,.337*side,1.11,0,.22,.24,.22,SLEEVE);
+      if (chest) box(arm,.346*side,1.12,0,.23,.25,.26,chest);
+      if (side>0 && hand.heldId) {
+        const item=buildHandVertices(hand,{x:.34,y:.72,z:-.235,rotX:0,rotY:0,rotZ:0,scale:.73});
+        for (let i=0;i<item.length;i+=6) arm(...item.slice(i,i+6));
+      }
+    }
+    return vertices;
+  }
+
   // Extrude only opaque pixel boundaries, including holes in the sprite.
   function spriteEdges(atlas,tile) {
     const left=tile%COLS*TILE,top=Math.floor(tile/COLS)*TILE;
@@ -583,7 +659,9 @@
     }
 
     // Palette texels let all articulated boxes share the terrain fog shader and one draw.
-    drawAnimals(animals) {
+    drawPlayer(model) { this.drawDynamic(buildPlayerVertices(model)); }
+
+    drawAnimals(animals,time=0) {
       if (!animals.length) return;
       const vertices=[];
       for (const e of animals) {
@@ -596,6 +674,20 @@
           }
         };
         const stride=e.moving ? Math.sin(e.walk)*.12 : 0;
+        if (e.fireTimer>0 || e.burn>0) {
+          for (let n=0;n<12;n++) {
+            const angle=n*Math.PI/6, dx=Math.sin(angle), dz=Math.cos(angle);
+            const height=h*(.48+.18*Math.sin(13*time+n*3+e.x)+.1*Math.cos(21*time+n));
+            for (let layer=0;layer<2;layer++) {
+              const radius=h*(.29+.005*layer), width=h*(.095-.045*layer);
+              for (const [i,j] of [[-1,0],[1,0],[1,1],[-1,1]]) {
+                const a=i*width*(1-.65*j);
+                vertices.push(e.x+radius*dx+a*dz,e.y+.04+j*height*(1-.48*layer),e.z+radius*dz-a*dx,
+                  (FIRE+layer+.5)/ATLAS,1-.5/ATLAS,1);
+              }
+            }
+          }
+        }
         if (e.species==='spider') {
           box(0,.23,.25,.85,.57,.86,11);
           box(0,.22,-.4,.65,.47,.56,11);
@@ -781,13 +873,13 @@
       const sky = lava ? [.72,.22,.05] : underwater ? UNDERWATER : atmosphere?.sky??SKY;
       gl.clearColor(...sky, 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      const projection = game.perspective(70 * Math.PI / 180, width / height, 0.065, 120);
+      const projection = game.perspective(70 * Math.PI / 180, width / height, 0.065, 260);
       const matrix = this.matrix = game.multiply(projection, game.view(eye, yaw, pitch));
       const planes = game.frustum(matrix);
       const visible = [];
       for (const chunk of world.chunks.values()) {
         const x = chunk.cx * SIZE, z = chunk.cz * SIZE;
-        if (chunk.mesh && game.intersects(planes, [x, 0, z], [x + SIZE, HEIGHT, z + SIZE])) {
+        if (chunk.mesh && game.intersects(planes, [x, MIN_Y, z], [x + SIZE, MIN_Y + HEIGHT, z + SIZE])) {
           visible.push(chunk);
         }
       }
@@ -796,7 +888,8 @@
       const lightScale=atmosphere?.lightScale??1;
       this.useAtlasProgram(matrix,eye,sky,fog,lightScale,1);
       for (const chunk of visible) chunk.mesh.opaque.forEach(batch => this.drawBatch(batch));
-      this.drawAnimals(animals);
+      this.drawAnimals(animals,extras.time);
+      if (extras.playerModel) this.drawPlayer(extras.playerModel);
       if (extras.drops?.length) this.drawDrops(extras.drops,extras.time);
       if (extras.mining?.progress>0) this.drawMiningOverlay(extras.mining,matrix,eye,sky,fog,lightScale);
 
@@ -827,5 +920,5 @@
     }
   }
 
-  Object.assign(game, { buildMesh, Renderer, createAtlas, createCrackAtlas, getCrackStage, computeHandPose, buildHandVertices });
+  Object.assign(game, { buildMesh, Renderer, createAtlas, createCrackAtlas, getCrackStage, computeHandPose, buildHandVertices, buildPlayerVertices });
 })();

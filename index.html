@@ -25,12 +25,13 @@
 </head>
 <body>
   <main id="game" aria-label="VoxelCraft sandbox">
-    <canvas id="game-canvas" aria-label="First-person voxel world"></canvas>
+    <canvas id="game-canvas" aria-label="Voxel world"></canvas>
     <div id="crosshair" aria-hidden="true" hidden>
       <progress id="mine-progress" max="1" hidden></progress>
       <progress id="cooldown" max="1" hidden></progress><strong id="hit"></strong>
     </div>
     <div id="weather-status" class="block-label"></div>
+    <div id="camera-status" class="block-label"></div>
     <div id="flash"></div>
     <section class="hud" aria-label="Block hotbar">
       <p id="selected-block" class="block-label" aria-live="polite"></p>
@@ -85,6 +86,7 @@
           <div><dt><kbd>1</kbd>-<kbd>9</kbd> / Scroll</dt><dd>Select slot</dd></div>
           <div><dt><kbd>E</kbd> / <kbd>Q</kbd></dt><dd>Inventory &amp; craft / drop one</dd></div>
           <div><dt><kbd>Shift</kbd> / <kbd>T</kbd></dt><dd>Sprint / cycle weather</dd></div>
+          <div><dt><kbd>F5</kbd> / <kbd>V</kbd></dt><dd>Cycle camera view</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
         </dl>
       </div>

@@ -1,7 +1,8 @@
 ((window) => {
   const game = window.VoxelCraft || (window.VoxelCraft = {});
   const MAX_HUNGER = 20, MAX_SATURATION = 20, EXHAUSTION_THRESHOLD = 4;
-  const MIN_SPRINT_HUNGER = 6, REGEN_MIN_HUNGER = 18, REGEN_INTERVAL = 3, STARVE_INTERVAL = 4;
+  const MIN_SPRINT_HUNGER = 6, REGEN_MIN_HUNGER = 18, REGEN_INTERVAL = 4, STARVE_INTERVAL = 4;
+  const REGEN_EXHAUSTION = 1;
 
   function bounded(value, max, fallback = 0) {
     return Number.isFinite(value) ? Math.max(0, Math.min(max, value)) : fallback;
@@ -45,17 +46,18 @@
 
   function tick(state, { dt, hp, maxHp, sprinting, moving, jumped, swimming }) {
     const elapsed = Number.isFinite(dt) ? Math.max(0, dt) : 0;
-    const rate = swimming ? 0.05 : sprinting ? 0.15 : moving ? 0.01 : 0;
-    addExhaustion(state, rate * elapsed + (jumped ? 0.2 : 0));
+    const rate = !moving ? 0 : swimming ? 0.05 : sprinting ? 0.15 : 0;
+    addExhaustion(state, rate * elapsed + (jumped ? sprinting ? 0.2 : 0.05 : 0));
 
     let heal = 0, damage = 0;
     const canRegen = () => state.hunger >= REGEN_MIN_HUNGER && hp > 0 && hp + heal < maxHp;
     if (canRegen()) {
       state.regenTimer += elapsed;
-      while (state.regenTimer >= REGEN_INTERVAL && canRegen()) {
-        state.regenTimer -= REGEN_INTERVAL;
-        heal += Math.min(1, maxHp - hp - heal);
-        addExhaustion(state, 1.5);
+      while (state.regenTimer >= REGEN_INTERVAL - 1e-9 && canRegen()) {
+        state.regenTimer = Math.max(0, state.regenTimer - REGEN_INTERVAL);
+        const healed = Math.min(1, maxHp - hp - heal);
+        heal += healed;
+        addExhaustion(state, healed * REGEN_EXHAUSTION);
       }
     }
     if (!canRegen()) state.regenTimer = 0;
@@ -70,7 +72,7 @@
 
   game.Hunger = {
     MAX_HUNGER, MAX_SATURATION, EXHAUSTION_THRESHOLD, MIN_SPRINT_HUNGER,
-    REGEN_MIN_HUNGER, REGEN_INTERVAL, STARVE_INTERVAL,
+    REGEN_MIN_HUNGER, REGEN_INTERVAL, REGEN_EXHAUSTION, STARVE_INTERVAL,
     createState, addExhaustion, canSprint, eat, tick
   };
 })(globalThis.window ?? globalThis);
