@@ -10,6 +10,8 @@ Use a stone pickaxe or better for copper and lapis, and iron or better for redst
 
 Craft helmets, chestplates, leggings and boots at a crafting table using copper, iron, gold or diamonds. Move each piece to its armor slot or right-click while holding it to equip or swap. Shields show protection. Armor wears down from hits, falls and lava, and stays equipped on respawn. Drowning and starvation bypass it.
 
+Sand and gravel fall under gravity when unsupported, even through water and lava.
+
 Water flows seven blocks and lava flows three. Break a source to drain its streams. Two neighboring water sources can replenish a gap. Water cools lava into obsidian or cobblestone; falling lava hitting water makes stone.
 
 Walking and floating cost no hunger. Sprinting, swimming, jumping and healing use energy. Eat to recover hunger, keep sprinting and regenerate health. Starvation, lava, long falls and drowning cause damage. Water cushions falls. **Respawn** returns you to the world spawn with full health.
@@ -22,14 +24,18 @@ Serve the folder with `python -m http.server 8000` and visit `http://localhost:8
 
 The menu shows the storage engine. **SQLite** uses bundled sql.js 1.17.0 and IndexedDB to autosave edits, fluid levels, position, view, health, hotbar, play time and animals per seed. Existing local saves migrate on first load. Opening `index.html` directly can restrict WebAssembly or IndexedDB; **Local** uses localStorage and **Off** means progress lasts only for this session. Storage is specific to the browser and origin.
 
-Inventory, hunger, dropped items and weather also persist per seed. If another tab saves or resets your world, reload before continuing to play.
+Inventory, hunger, dropped items, weather and the 10-minute day/night cycle also persist per seed. If another tab saves or resets your world, reload before continuing to play.
+
+Use **World Manager** from the title or pause menu to load or delete saved worlds. **Export save** downloads the current world, including unsaved progress. **Import save** opens a JSON backup (version 1 or 2) and switches to that world. Replacing a save with the same seed requires confirmation.
+
+Over HTTP, a Web Worker generates terrain and builds meshes with per-vertex ambient occlusion. Direct file access and browsers without workers use the synchronous renderer.
 
 The bundled pixel art uses Minecraft 1.20 texture filenames. Official Minecraft textures are not bundled. To use your own pack, set `window.VoxelCraft.textureCdnBase` to its base URL (including the trailing slash) before `js/textures.js` loads. Each remote request falls back to `assets/textures/` on error or after four seconds. Procedural icons remain visible if both sources fail.
 
 Run the full suite, including the bundled SQLite engine:
 
 ```sh
-node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hunger.test.cjs tests/drops-weather.test.cjs tests/textures.test.cjs tests/player-interactions.test.cjs
+node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hunger.test.cjs tests/drops-weather.test.cjs tests/textures.test.cjs tests/player-interactions.test.cjs tests/worker-ui.test.cjs
 ```
 
 ## Controls
@@ -48,6 +54,7 @@ node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hun
 | Right-click in inventory | Pick up half a stack, or place one carried item. Hold and drag to place one per slot or grid cell. Closing returns unused items to inventory and drops overflow nearby. |
 | Q | Drop one item from the selected stack |
 | T | Cycle through clear skies, rain and thunderstorms |
+| N | Jump to sunset, midnight, dawn or noon |
 | Esc | Close the inventory or pause and release the mouse |
 
 ## Source
@@ -57,6 +64,7 @@ node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hun
 | `js/math.js` | Grid coordinates, camera matrices, frustum |
 | `js/world.js` | Block definitions, seeded terrain, chunk streaming data, session edits |
 | `js/renderer.js` | Procedural pixel textures, chunk meshes, WebGL rendering |
+| `js/worker-client.js`, `js/chunk-worker.js` | Chunk generation, edit synchronization and background meshing |
 | `js/physics.js` | Fixed-step movement, collisions, voxel raycasting |
 | `js/entities.js` | Animal behavior, movement and interaction |
 | `js/storage.js` | SQLite, IndexedDB, legacy localStorage, snapshot validation and game state |

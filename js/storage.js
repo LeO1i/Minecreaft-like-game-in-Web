@@ -28,7 +28,16 @@
   }
 
   function getBackend(customBackend) {
-    if (customBackend !== undefined) return customBackend;
+    if (customBackend !== undefined) {
+      if (!customBackend || customBackend.getItem) return customBackend;
+      const map=customBackend instanceof Map;
+      return {
+        data:customBackend,
+        getItem:k=>map ? customBackend.get(k) : customBackend[k],
+        setItem:(k,v)=>map ? customBackend.set(k,v) : customBackend[k]=v,
+        removeItem:k=>map ? customBackend.delete(k) : delete customBackend[k]
+      };
+    }
     try {
       return window.localStorage || null;
     } catch {
@@ -129,6 +138,7 @@
     if (Array.isArray(raw.armor)) survival.armor=cleanArmor(raw.armor);
     if (Array.isArray(raw.inventory)) survival.inventory=Array.from({length:36},(_,i)=>cleanStack(raw.inventory[i]));
     if (raw.weather) survival.weather=new game.WeatherSystem(raw.weather).exportState();
+    if (isFiniteNumber(raw.dayPhase)) survival.dayPhase=raw.dayPhase-Math.floor(raw.dayPhase);
     if (Array.isArray(raw.drops)) {
       survival.drops=[];
       for (const d of raw.drops) {
@@ -172,6 +182,26 @@
     return seen !== latest || savedAt < Math.abs(latest) || savedAt === -latest && latest < 0;
   }
 
+  function validateImport(raw) {
+    if (typeof raw?.seed!=='string' || !raw.seed.trim()) return null;
+    return sanitizeSnapshot(raw);
+  }
+
+  function serializeWorldExport(snapshot) {
+    const clean=validateImport(snapshot);
+    if (!clean) throw new Error('Invalid world snapshot');
+    return JSON.stringify({format:'voxelcraft-save',exportedAt:Date.now(),snapshot:clean},null,2);
+  }
+
+  function parseWorldImport(text) {
+    try {
+      const raw=JSON.parse(text);
+      const snapshot=validateImport(raw?.format==='voxelcraft-save' ? raw.snapshot : raw?.format===undefined ? raw : null);
+      return snapshot ? {ok:true,snapshot} : {ok:false,reason:'Invalid world or unsupported save version.'};
+    } catch { return {ok:false,reason:'Invalid JSON save file.'}; }
+  }
+
+  const newest=(a,b)=>b.savedAt-a.savedAt;
   class GameStorage {
     constructor(backend) {
       this.backend = getBackend(backend);
@@ -210,17 +240,60 @@
       }
     }
 
+    listWorlds() {
+      const backend=this.backend, worlds=[];
+      if (!backend) return worlds;
+      try {
+        const keys=new Set([...this.seen.keys()].map(storageKey));
+        if (typeof backend.key==='function' && Number.isInteger(backend.length)) {
+          for (let i=0;i<backend.length;i++) keys.add(backend.key(i));
+        } else {
+          for (const source of [backend,backend.data,backend.map,backend.store]) {
+            if (source) for (const k of source.keys?.() ?? Object.keys(source)) keys.add(k);
+          }
+        }
+        for (const key of keys) {
+          if (typeof key!=='string' || !key.startsWith(WORLD_PREFIX)) continue;
+          const record=this.record(key.slice(WORLD_PREFIX.length));
+          if (!record?.savedAt) continue;
+          const {seed,savedAt,playSeconds,edits}=record;
+          worlds.push({seed,savedAt,playSeconds,editCount:Object.values(edits).reduce((n,a)=>n+a.length,0)});
+        }
+      } catch { /* Some origins deny enumeration. */ }
+      return worlds.sort(newest);
+    }
+
+    currentRevision(seed) {
+      return revision(this.record(seed));
+    }
+
+    importSnapshot(snapshot, {expectedRevision} = {}) {
+      const clean=validateImport(snapshot);
+      if (!clean) return {ok:false,reason:'invalid'};
+      const seed=clean.seed;
+      const baseline=expectedRevision ?? this.seen.get(seed) ?? this.currentRevision(seed);
+      const result=this.writeSnapshot(clean,undefined,baseline);
+      return result.ok ? {...result,seed} : result;
+    }
+
     save(snapshot) {
-      if (!this.backend) return { ok: false, reason: 'unavailable' };
       const clean = sanitizeSnapshot({ ...snapshot, version: VERSION }, snapshot?.seed);
       if (!clean) return { ok: false, reason: 'invalid' };
+      return this.writeSnapshot(clean,snapshot?.savedAt);
+    }
+
+    writeSnapshot(clean,savedAt,importBaseline) {
+      if (!this.backend) return { ok: false, reason: 'unavailable' };
       try {
-        const current = revision(this.record(clean.seed));
-        if (staleSave(snapshot?.savedAt, this.seen.get(clean.seed) ?? current, current)) return {ok:false,reason:'stale'};
+        const current = this.currentRevision(clean.seed);
+        const stale = importBaseline === undefined
+          ? staleSave(savedAt, this.seen.get(clean.seed) ?? current, current)
+          : importBaseline !== current;
+        if (stale) return {ok:false,reason:'stale'};
         clean.savedAt = Math.max(clean.savedAt, Math.abs(current) + 1);
         this.backend.setItem(storageKey(clean.seed), JSON.stringify(clean));
         this.seen.set(clean.seed, clean.savedAt);
-        this.backend.setItem(LAST_SEED_KEY, clean.seed);
+        this.setLastSeed(clean.seed);
         return { ok: true, savedAt: clean.savedAt };
       } catch (error) {
         const quota = error && (error.name === 'QuotaExceededError' || error.code === 22);
@@ -272,6 +345,7 @@
     }
   }
 
+  const STALE_IMPORT = Symbol('stale import');
   class SqliteStorage {
     static async open(legacy) {
       // Fail before entering Emscripten's detached async loader on blocked WASM.
@@ -428,7 +502,7 @@
       try { extra=JSON.parse(this.rows('SELECT value FROM meta WHERE key=?','survival:'+seed)[0]?.[0] ?? '{}'); }
       catch { /* Recover the base world if supplementary data is corrupt. */ }
       return sanitizeSnapshot({version:VERSION,seed,savedAt,playSeconds,selected,hotbar,entities,edits,
-        inventory:extra?.inventory,armor:extra?.armor,weather:extra?.weather,drops:extra?.drops,
+        inventory:extra?.inventory,armor:extra?.armor,weather:extra?.weather,dayPhase:extra?.dayPhase,drops:extra?.drops,
         player:{...extra?.vitals,position:[x,y,z],yaw,pitch,hp}},seed);
     }
     revision(seed) {
@@ -436,8 +510,29 @@
       const deleted = Number(this.rows('SELECT value FROM meta WHERE key=?','deleted:'+seed)[0]?.[0]) || 0;
       return latestRevision(saved,-deleted);
     }
+    currentRevision(seed) {
+      seed=normalizeSeed(seed);
+      return latestRevision(this.revision(seed),this.legacy.currentRevision(seed));
+    }
     timestamp(seed) {
       return Math.abs(this.revision(seed));
+    }
+
+    listWorlds() {
+      const worlds=new Map();
+      const rows=this.db.exec(`SELECT w.seed,w.saved_at,w.play_seconds,
+        (SELECT COUNT(*) FROM block_edits b WHERE b.seed=w.seed)
+        FROM worlds w LEFT JOIN meta d ON d.key='deleted:' || w.seed
+        WHERE w.saved_at>COALESCE(CAST(d.value AS INTEGER),0)`)[0]?.values || [];
+      for (const [seed,savedAt,playSeconds,editCount] of rows) {
+        if (latestRevision(savedAt,revision(this.legacy.record(seed)))===savedAt)
+          worlds.set(seed,{seed,savedAt,playSeconds,editCount});
+      }
+      for (const local of this.legacy.listWorlds()) {
+        if (!worlds.has(local.seed) && latestRevision(this.revision(local.seed),local.savedAt)===local.savedAt)
+          worlds.set(local.seed,local);
+      }
+      return [...worlds.values()].sort(newest);
     }
 
     load(seed) {
@@ -468,9 +563,9 @@
       this.db.run('DELETE FROM meta WHERE key=?',['deleted:'+seed]);
       const p = s.player;
       const vitals=p?.hunger!=null ? game.Hunger.createState(p) : undefined;
-      if (s.inventory || s.armor || s.weather || s.drops || vitals) {
+      if (s.inventory || s.armor || s.weather || s.dayPhase!=null || s.drops || vitals) {
         this.db.run('INSERT INTO meta VALUES (?,?)',['survival:'+seed,
-          JSON.stringify({inventory:s.inventory,armor:s.armor,weather:s.weather,drops:s.drops,vitals})]);
+          JSON.stringify({inventory:s.inventory,armor:s.armor,weather:s.weather,dayPhase:s.dayPhase,drops:s.drops,vitals})]);
       }
       this.db.run('INSERT INTO worlds VALUES (?,?,?,?,?,?,?,?,?,?,?)',[seed,s.savedAt,s.playSeconds,s.selected,JSON.stringify(s.hotbar),
         ...(p?.position||[null,null,null]),p?.yaw??null,p?.pitch??null,p?.hp??20]);
@@ -481,11 +576,13 @@
       for (const e of s.entities) this.db.run('INSERT INTO world_entities VALUES (?,?,?,?,?,?,?,?)',[seed,e.id,e.species,e.x,e.y,e.z,e.yaw,e.hp]);
     }
 
-    async writeRecord(seed, record, field, savedAt) {
-      if (!this.seen.has(seed)) this.seen.set(seed,this.revision(seed));
+    async writeRecord(seed, record, field, savedAt, importBaseline) {
+      if (importBaseline===undefined && !this.seen.has(seed)) this.seen.set(seed,this.revision(seed));
       const written = await this.commit(copy => {
-        const latest = latestRevision(copy.revision(seed),revision(this.legacy.record(seed)));
-        if (record.savedAt && staleSave(savedAt,this.seen.get(seed),latest)) return false;
+        const latest = copy.currentRevision(seed);
+        if (importBaseline!==undefined) {
+          if (latest!==importBaseline) throw STALE_IMPORT;
+        } else if (record.savedAt && staleSave(savedAt,this.seen.get(seed),latest)) return false;
         record[field] = Math.max(record[field], Math.abs(latest)+1);
         copy.replace(seed,record);
         if (record.savedAt) copy.db.run('INSERT OR REPLACE INTO meta VALUES (?,?)',['last_seed',seed]);
@@ -503,6 +600,19 @@
         await this.writeRecord(normalizeSeed(seed), {deletedAt:Date.now()}, 'deletedAt');
         return true;
       } catch { return false; }
+    }
+
+    async importSnapshot(snapshot, {expectedRevision} = {}) {
+      const clean=validateImport(snapshot);
+      if (!clean) return {ok:false,reason:'invalid'};
+      try {
+        const baseline=expectedRevision ?? this.seen.get(clean.seed) ?? this.currentRevision(clean.seed);
+        await this.writeRecord(clean.seed,clean,'savedAt',undefined,baseline);
+        this.legacy.setLastSeed(clean.seed);
+        return {ok:true,seed:clean.seed,savedAt:clean.savedAt};
+      } catch (error) {
+        return error===STALE_IMPORT ? {ok:false,reason:'stale'} : {ok:false,error};
+      }
     }
 
     async save(snapshot) {
@@ -581,6 +691,7 @@
         inventory:this.inventory?.map(stack=>stack && {...stack}),
         armor:cleanArmor(this.armor??player.armor),
         weather:weather?.exportState(),
+        dayPhase:weather?.exportDayPhase?.(),
         drops:drops?.exportDrops(),
         entities:animals?.entities.map(({id,species,x,y,z,yaw,hp})=>({id,species,x,y,z,yaw,hp})) || [],
         player: {
@@ -595,7 +706,9 @@
     }
   }
 
+  for (const Store of [GameStorage,SqliteStorage]) Object.assign(Store.prototype,{serializeWorldExport,parseWorldImport});
   Object.assign(game, {
+    serializeWorldExport,parseWorldImport,
     STORAGE_VERSION: VERSION,
     PHASES,
     normalizeSeed,

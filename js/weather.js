@@ -18,6 +18,7 @@
   const duration = rng => 60 + 120 * rng();
   const unit = value => Number.isFinite(value) ? game.clamp(value, 0, 1) : 0;
   const fraction = n => n - Math.floor(n);
+  const DAY_LENGTH=600, TAU=2*Math.PI;
 
   class WeatherSystem {
     constructor(saved = {}) {
@@ -28,9 +29,33 @@
       this.lightningTimer = Number.isFinite(saved?.lightningTimer) && saved.lightningTimer >= 0
         ? saved.lightningTimer : 4;
       this.timeOfDay = Number.isFinite(saved?.timeOfDay) ? unit(saved.timeOfDay) : 1;
+      this.dayPhase=fraction(Math.asin(2*this.timeOfDay-1)/TAU);
+      if (Number.isFinite(saved?.dayPhase)) this.setPhase(saved.dayPhase);
       this.pool = [];
       this.particles = [];
     }
+
+    setPhase(phase) {
+      this.dayPhase=fraction(phase);
+      this.timeOfDay=(Math.sin(this.dayPhase*TAU)+1)/2;
+    }
+
+    advanceDay(dt) {
+      if (Number.isFinite(dt)) this.setPhase(this.dayPhase+dt/DAY_LENGTH);
+    }
+
+    getTimeLabel() {
+      const p=this.dayPhase;
+      if (p<.06 || p>=.94) return 'Dawn';
+      if (p<.44) return 'Day';
+      return p<.56 ? 'Sunset' : 'Night';
+    }
+
+    cycleTimeOfDay() {
+      this.setPhase({Day:.48,Sunset:.75,Night:.02,Dawn:.25}[this.getTimeLabel()]);
+    }
+
+    exportDayPhase() { return this.dayPhase; }
 
     setWeather(type, seconds) {
       if (!cycle.includes(type)) return;
@@ -75,10 +100,20 @@
     getAtmosphere(baseSky = [0.67, 0.82, 0.89]) {
       const t = this.intensity, flash = this.lightningFlash;
       const storm = [0.27, 0.32, 0.39];
-      const sky = baseSky.map((channel, i) => unit(channel * (1 - t) + storm[i] * t + flash * 0.6));
+      const day=this.timeOfDay, night=1-day;
+      const warm=Math.exp(-(((day-.5)/.145)**2))*4*day*night;
+      const midnight=[.05,.07,.16], twilight=[.89,.51,.34];
+      const sky=baseSky.map((channel,i)=>{
+        const clear=(channel*day+midnight[i]*night)*(1-warm)+twilight[i]*warm;
+        return unit(clear*(1-t)+Math.min(clear*.78,storm[i])*t+flash*.6);
+      });
+      const sunAngle=this.dayPhase*TAU;
+      const sunDirection=[Math.cos(sunAngle),Math.sin(sunAngle),-.22].map(v=>v/Math.hypot(1,.22));
       return {
-        sky, fogNear: 23 - 17 * t, fogFar: 46 - 21 * t,
-        lightScale: 1 - 0.48 * t + flash * 0.85, lightningFlash: flash
+        sky, fogNear: 23 - 17*t - 4*night, fogFar: 46 - 21*t - 7*night,
+        lightScale: (.28+.72*day)*(1-.48*t)+flash*.85, lightningFlash: flash,
+        sunAngle,sunDirection,moonDirection:sunDirection.map(v=>-v),
+        celestialAlpha:1-t*.9,timeLabel:this.getTimeLabel()
       };
     }
 
@@ -111,5 +146,5 @@
     }
   }
 
-  Object.assign(game, { WeatherSystem, WEATHER_TYPES, openSky });
+  Object.assign(game, { WeatherSystem, WEATHER_TYPES, DAY_LENGTH, openSky });
 })();

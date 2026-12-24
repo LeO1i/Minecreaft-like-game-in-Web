@@ -19,6 +19,9 @@
   const armorColors={copper:'#d9784a',iron:'#bac5cb',gold:'#efb525',diamond:'#23cfc7'};
   for (const material in armorColors) armorColors[material]=palette.push(armorColors[material])-1;
   const FIRE=palette.push('#ff6a00','#ffd43b')-2;
+  const SUN=palette.push('#fff8c8','#ffcf5c','#dbe6ff')-3;
+  const AO_CURVE=Object.freeze([.52,.72,.86,1]);
+  const vertexAO=(a,b,c)=>a && b ? 0 : 3-a-b-c;
   const VERTEX_FLOATS = 6;
   const QUAD_FLOATS = VERTEX_FLOATS * 4;
   const SKY = [0.67, 0.82, 0.89];
@@ -37,20 +40,51 @@
     return nz===1 && (id===game.CRAFTING_TABLE || id===game.FURNACE) ? blocks[id].side+1 : blocks[id][tile];
   }
 
+  function tileUV(tileId) {
+    const left=(tileId%COLS)/COLS, top=Math.floor(tileId/COLS)/COLS;
+    const right=left+1/COLS-INSET, bottom=top+1/COLS-INSET;
+    return [[left+INSET,bottom],[right,bottom],[right,top+INSET],[left+INSET,top+INSET]];
+  }
+
+  function buildFallingBlockVertices(fallingBlocks) {
+    const vertices=[];
+    for (const {blockId,x,y,z} of fallingBlocks) {
+      if (!blocks[blockId]) continue;
+      for (const face of FACES) {
+        const uv=tileUV(blockTile(blockId,face.tile,face.normal[2]));
+        face.points.forEach(([dx,dy,dz],i)=>vertices.push(x+dx,y+dy,z+dz,...uv[i],face.shade));
+      }
+    }
+    return vertices;
+  }
+
   function buildMesh(world, chunk) {
     const opaque = [], water = [];
-    let solidVertices = [], liquidVertices = [];
+    const solidVertices=[], liquidVertices=[], solidIndices=[], liquidIndices=[];
     const x0 = chunk.cx * SIZE, z0 = chunk.cz * SIZE;
     const flush = (batches, vertices) => {
       if (!vertices.length) return;
-      const indices = quadIndices(vertices.length / QUAD_FLOATS);
-      batches.push({ vertices: new Float32Array(vertices), indices });
+      const indices=vertices===solidVertices ? solidIndices : liquidIndices;
+      batches.push({vertices:new Float32Array(vertices),indices:new Uint16Array(indices)});
+      indices.length=0;
     };
 
     const {data}=chunk, layer=SIZE*SIZE;
-    const nxm=world.chunkAt(chunk.cx-1,chunk.cz)?.data, nxp=world.chunkAt(chunk.cx+1,chunk.cz)?.data;
-    const nzm=world.chunkAt(chunk.cx,chunk.cz-1)?.data, nzp=world.chunkAt(chunk.cx,chunk.cz+1)?.data;
+    const cells=Array.from({length:9},(_,i)=>i===4 ? chunk : world.chunkAt(chunk.cx+i%3-1,chunk.cz+Math.floor(i/3)-1));
+    const arrays=cells.map(c=>c?.data);
+    const [,nzm,,nxm,,nxp,,nzp]=arrays;
+    const region=(x,z)=>4+(x<0?-1:x>=SIZE?1:0)+(z<0?-3:z>=SIZE?3:0);
+    const index=(x,y,z)=>y*layer+(z & (SIZE-1))*SIZE+(x & (SIZE-1));
     const solid=blocks.map(b=>b.solid && !b.translucent);
+    function opaqueAt(x,y,z) {
+      if (y<0 || y>=HEIGHT) return 0;
+      return solid[arrays[region(x,z)]?.[index(x,y,z)]] ? 1 : 0;
+    }
+    function fluidHeight(x,y,z,id) {
+      const cell=cells[region(x,z)], i=index(x,y,z), level=cell.fluid[i];
+      return level===8 || cell.data[i+layer]===id ? 1 : .94-.8*level/blocks[id].maxLevel;
+    }
+    const ao=new Uint8Array(4);
     const neighbors=new Uint8Array(6); // Same order as FACES.
     // Bulk data edits can bypass setBlock; refresh the upper bound before meshing.
     chunk.maxY=game.highestLayer(data);
@@ -74,7 +108,9 @@
           neighbors[0]=xp; neighbors[1]=xm; neighbors[2]=yp; neighbors[3]=ym; neighbors[4]=zp; neighbors[5]=zm;
           const wx = x0 + x, wz = z0 + z;
           const liquid = blocks[id].translucent;
-          const height=blocks[id].liquid ? world.fluidHeight(wx,y,wz) : 1;
+          const height=blocks[id].liquid ? fluidHeight(x,ly,z,id) : 1;
+          const indices=liquid ? liquidIndices : solidIndices;
+          const shaded=!liquid && !blocks[id].emissive;
           const vertices = liquid ? liquidVertices : solidVertices;
           for (let f=0;f<FACES.length;f++) {
             const { normal: [nx, ny, nz], points, tile, shade }=FACES[f];
@@ -84,19 +120,25 @@
             let base=0;
             if (neighbor===id) {
               if (!blocks[id].liquid || ny) continue;
-              base=world.fluidHeight(wx+nx,y,wz+nz);
+              base=fluidHeight(x+nx,ly,z+nz,id);
               if (base>=height) continue;
             }
-            const tileId = blockTile(id,tile,nz);
-            const left = (tileId % (ATLAS / TILE)) * TILE / ATLAS;
-            const top = Math.floor(tileId / (ATLAS / TILE)) * TILE / ATLAS;
-            const right = left + TILE / ATLAS - INSET;
-            const bottom = top + TILE / ATLAS - INSET;
-            const uv = [[left + INSET, bottom], [right, bottom], [right, top + INSET], [left + INSET, top + INSET]];
+            const uv=tileUV(blockTile(id,tile,nz));
+            const firstVertex=vertices.length/VERTEX_FLOATS;
+            const ax=x+nx, ay=ly+ny, az=z+nz;
             for (let i = 0; i < 4; i++) {
               const [px, py, pz] = points[i];
-              vertices.push(wx + px, y + (py?height:base), wz + pz, ...uv[i], blocks[id].emissive?1:shade);
+              if (shaded) {
+                // First tangent is X (Y on the X faces); second is Z (Y on Z faces).
+                const dx=nx?0:2*px-1, dy=ny?0:2*py-1, dz=nz?0:2*pz-1;
+                ao[i]=vertexAO(opaqueAt(ax+dx,ay+(nx?dy:0),az),
+                  opaqueAt(ax,ay+(nz?dy:0),az+dz),opaqueAt(ax+dx,ay+dy,az+dz));
+              } else ao[i]=3;
+              vertices.push(wx+px,y+(py?height:base),wz+pz,...uv[i],blocks[id].emissive?1:shade*AO_CURVE[ao[i]]);
             }
+            const a=firstVertex;
+            if (ao[0]+ao[2]<ao[1]+ao[3]) indices.push(a,a+1,a+3,a+1,a+2,a+3);
+            else indices.push(a,a+1,a+2,a,a+2,a+3);
             if (vertices.length >= MAX_QUADS * QUAD_FLOATS) {
               flush(liquid ? water : opaque, vertices);
               vertices.length = 0;
@@ -581,6 +623,10 @@
     }
 
     rebuild(world, chunk) {
+      this.uploadMesh(chunk,buildMesh(world,chunk));
+    }
+
+    uploadMesh(chunk,mesh) {
       const gl = this.gl;
       const upload = ({ vertices, indices }) => {
         const vertex = gl.createBuffer(), index = gl.createBuffer();
@@ -590,7 +636,6 @@
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
         return { vertex, index, count: indices.length };
       };
-      const mesh = buildMesh(world, chunk);
       this.dispose(chunk);
       chunk.mesh = { opaque: mesh.opaque.map(upload), water: mesh.water.map(batch => batch.vertices) };
       chunk.dirty = false;
@@ -660,6 +705,8 @@
 
     // Palette texels let all articulated boxes share the terrain fog shader and one draw.
     drawPlayer(model) { this.drawDynamic(buildPlayerVertices(model)); }
+
+    drawFallingBlocks(fallingBlocks) { this.drawDynamic(buildFallingBlockVertices(fallingBlocks)); }
 
     drawAnimals(animals,time=0) {
       if (!animals.length) return;
@@ -858,6 +905,32 @@
       this.attributes.forEach(attribute=>gl.disableVertexAttribArray(attribute));
     }
 
+    drawCelestials(atmosphere,eye,matrix) {
+      const {gl}=this;
+      gl.depthMask(false);
+      gl.disable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      const square=(dir,radius,color,opacity)=>{
+        const [x,y,z]=dir;
+        if (y<=-.18) return;
+        const h=Math.hypot(x,z), right=[-z/h,0,x/h], up=[-x*y/h,h,-z*y/h];
+        const vertices=[];
+        for (const [u,v] of [[-1,-1],[1,-1],[1,1],[-1,1]]) {
+          for (let i=0;i<3;i++) vertices.push(eye[i]+140*dir[i]+radius*(right[i]*u+up[i]*v));
+          vertices.push((color+.5)/ATLAS,1-.5/ATLAS,1);
+        }
+        this.useAtlasProgram(matrix,eye,atmosphere.sky,[999,1000],1,
+          opacity*atmosphere.celestialAlpha*Math.min(1,(y+.18)/.15));
+        this.drawDynamic(vertices);
+      };
+      square(atmosphere.sunDirection,15,SUN+1,.36);
+      square(atmosphere.sunDirection,10,SUN,1);
+      square(atmosphere.moonDirection,8,SUN+2,1);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+    }
+
     draw(world, eye, yaw, pitch, target, underwater,animals=[],extras={}) {
       const { gl, canvas, uniforms } = this;
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -875,6 +948,7 @@
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const projection = game.perspective(70 * Math.PI / 180, width / height, 0.065, 260);
       const matrix = this.matrix = game.multiply(projection, game.view(eye, yaw, pitch));
+      if (!underwater && atmosphere?.sunDirection) this.drawCelestials(atmosphere,eye,matrix);
       const planes = game.frustum(matrix);
       const visible = [];
       for (const chunk of world.chunks.values()) {
@@ -890,6 +964,7 @@
       for (const chunk of visible) chunk.mesh.opaque.forEach(batch => this.drawBatch(batch));
       this.drawAnimals(animals,extras.time);
       if (extras.playerModel) this.drawPlayer(extras.playerModel);
+      if (extras.fallingBlocks?.length) this.drawFallingBlocks(extras.fallingBlocks);
       if (extras.drops?.length) this.drawDrops(extras.drops,extras.time);
       if (extras.mining?.progress>0) this.drawMiningOverlay(extras.mining,matrix,eye,sky,fog,lightScale);
 
@@ -920,5 +995,5 @@
     }
   }
 
-  Object.assign(game, { buildMesh, Renderer, createAtlas, createCrackAtlas, getCrackStage, computeHandPose, buildHandVertices, buildPlayerVertices });
+  Object.assign(game, { AO_CURVE, vertexAO, buildMesh, Renderer, createAtlas, createCrackAtlas, getCrackStage, computeHandPose, buildHandVertices, buildPlayerVertices, buildFallingBlockVertices });
 })();

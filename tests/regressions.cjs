@@ -414,6 +414,156 @@ function flat() {
   return w;
 }
 
+test('sand and gravel delay, accelerate and land through ordinary voxel edits',()=>{
+  for (const id of [V.SAND,V.GRAVEL]) {
+    const w=flat(), events=[], patches=[];
+    const hooks={onFall:(...args)=>events.push(['fall',...args]),onLand:(...args)=>events.push(['land',...args])};
+    w.onChunkMutated=(cx,cz,i,block)=>patches.push([i,block]);
+    w.setBlock(3,8,4,id);
+    for (const dt of [0,-1,Infinity,NaN,V.GRAVITY_DELAY/2]) w.tickGravity(dt,hooks);
+    w.scheduleGravity(3,8,4);
+    assert.equal(w.getBlock(3,8,4),id);
+    w.tickGravity(V.GRAVITY_DELAY/2,hooks);
+    assert.equal(w.getBlock(3,8,4),V.AIR);
+    const [fb]=w.fallingBlocks;
+    assert(fb.y<8 && fb.y>7 && fb.vy<0);
+    const {y,vy}=fb;
+    w.tickGravity(.05,hooks);
+    assert(fb.y<y && fb.vy<vy);
+    w.tickGravity(1,hooks);
+    assert.equal(w.fallingBlocks.length,0);
+    assert.equal(w.getBlock(3,1,4),id);
+    assert.deepEqual(events,[['fall',3,8,4,id],['land',3,1,4,id]]);
+    assert.deepEqual(patches.slice(1),[[V.worldIndex(3,8,4),V.AIR],[V.worldIndex(3,1,4),id]]);
+  }
+});
+
+test('mining support cascades a mixed pillar one block per delay',()=>{
+  const w=flat(), pillar=[V.GRAVEL,V.SAND,V.GRAVEL], falls=[], lands=[];
+  const hooks={onFall:(x,y)=>falls.push(y),onLand:(x,y)=>lands.push(y)};
+  w.setBlock(4,1,4,V.STONE);
+  pillar.forEach((id,i)=>w.setBlock(4,i+2,4,id));
+  w.setBlock(4,1,4,V.AIR);
+  for (let i=1;i<=3;i++) {
+    w.tickGravity(V.GRAVITY_DELAY,hooks);
+    assert.equal(falls.length,i);
+  }
+  for (let i=0;i<60;i++) w.tickGravity(1/60,hooks);
+  assert.deepEqual(falls,[2,3,4]);
+  assert.deepEqual(lands,[1,2,3]);
+  assert.deepEqual([1,2,3,4].map(y=>w.getBlock(4,y,4)),[...pillar,V.AIR]);
+});
+
+test('sand falls through water and lava and clears the displaced fluid level',()=>{
+  for (const liquid of [V.WATER,V.LAVA]) {
+    const w=flat();
+    for (let y=1;y<=4;y++) w.setBlock(2,y,2,liquid,2);
+    w.setBlock(2,5,2,V.SAND);
+    w.tickGravity(.45);
+    assert(w.fallingBlocks[0].y<4);
+    w.tickGravity(.5);
+    assert.equal(w.getBlock(2,1,2),V.SAND);
+    assert.equal(w.getFluidLevel(2,1,2),0);
+    assert.equal(w.getBlock(2,2,2),liquid);
+  }
+});
+
+test('ordinary blocks stay suspended and loading terrain does not trigger gravity',()=>{
+  const w=new V.World('overhang'), data=new Uint8Array(V.HEIGHT*256);
+  data[V.worldIndex(1,8,1)]=V.SAND;
+  w.attachChunk(0,0,data);
+  const ids=[V.STONE,V.DIRT,V.GRASS,V.WOOD];
+  ids.forEach((id,x)=>{
+    w.setBlock(x,4,2,V.STONE);
+    w.setBlock(x,5,2,id);
+    w.setBlock(x,4,2,V.AIR);
+  });
+  w.tickGravity(1);
+  assert.equal(w.getBlock(1,8,1),V.SAND);
+  assert.deepEqual(ids.map((_,x)=>w.getBlock(x,5,2)),ids);
+  assert.equal(w.fallingBlocks.length,0);
+});
+
+test('long frames respect thin floors; obstructions force a higher landing or item drop',()=>{
+  const w=flat(), drops=[];
+  w.setBlock(4,300,4,V.SAND);
+  w.tickGravity(2);
+  assert.equal(w.fallingBlocks[0].vy,-V.FALLING_MAX_SPEED);
+  w.tickGravity(15);
+  assert.equal(w.getBlock(4,1,4),V.SAND);
+  for (const x of [5,6]) {
+    w.setBlock(x,10,4,V.GRAVEL);
+    w.tickGravity(V.GRAVITY_DELAY);
+    for (let y=9;y<=x+5;y++) w.setBlock(x,y,4,V.STONE);
+    w.tickGravity(.05,{onDrop:(...args)=>drops.push(args)});
+  }
+  assert.equal(w.getBlock(5,11,4),V.GRAVEL);
+  assert.equal(w.getBlock(6,11,4),V.STONE);
+  assert.deepEqual(drops,[[V.GRAVEL,6.5,10.5,4.5]]);
+  assert.equal(w.fallingBlocks.length,0);
+});
+
+test('mid-fall saves settle a column without changing live edits, animation or loaded chunks',()=>{
+  const w=new V.World('gravity');
+  w.setBlock(-1,280,3,V.STONE);
+  w.setBlock(-1,281,3,V.WATER,2);
+  w.setBlock(-1,290,3,V.SAND);
+  w.setBlock(-1,291,3,V.GRAVEL);
+  w.tickGravity(V.GRAVITY_DELAY);
+  w.tickGravity(V.GRAVITY_DELAY);
+  const before=structuredClone(w.fallingBlocks), edits=structuredClone(w.edits);
+  assert.equal(before.length,2);
+  const saved=w.exportEdits(), copy=new V.World('gravity');
+  copy.importEdits(saved);
+  copy.load(-1,0);
+  assert.deepEqual([281,282,290,291].map(y=>copy.getBlock(-1,y,3)),[V.SAND,V.GRAVEL,V.AIR,V.AIR]);
+  assert.equal(w.getBlock(-1,281,3),V.WATER);
+  w.unload(-1,0);
+  assert.equal(w.gravityQueue.size,0);
+  w.tickGravity(40);
+  assert.deepEqual(w.exportEdits(),saved);
+  assert.equal(w.chunks.size,0);
+  assert.deepEqual(w.fallingBlocks,before);
+  assert.deepEqual(w.edits,edits);
+  w.load(-1,0);
+  for (let i=0;i<90;i++) w.tickGravity(1/60);
+  assert.equal(w.getBlock(-1,282,3),V.GRAVEL);
+});
+
+test('gravity retries at capacity and reset clears pending and active falls',()=>{
+  const w=flat();
+  for (let i=0;i<256;i++) w.setBlock(i%16,2,i>>4,V.SAND);
+  w.setBlock(1,6,1,V.GRAVEL);
+  w.tickGravity(V.GRAVITY_DELAY);
+  assert.equal(w.fallingBlocks.length,V.MAX_FALLING_BLOCKS);
+  assert.equal(w.getBlock(1,6,1),V.GRAVEL);
+  w.tickGravity(.5);
+  w.tickGravity(V.GRAVITY_DELAY);
+  assert.deepEqual(w.fallingBlocks.map(f=>f.blockId),[V.GRAVEL]);
+  w.resetEdits();
+  assert.equal(w.fallingBlocks.length,0);
+  assert.equal(w.gravityQueue.size,0);
+  assert.equal(w.nextFallingId,1);
+});
+
+test('falling cubes match isolated voxel geometry and draw once before translucent water',()=>{
+  const w=flat(), fallingBlocks=[V.SAND,V.GRAVEL].map((blockId,i)=>({blockId,x:2+i*3,y:7.25,z:3}));
+  const vertices=V.buildFallingBlockVertices([...fallingBlocks,{blockId:999}]);
+  assert.equal(vertices.length,288);
+  const c=w.chunkAt(0,0);
+  c.data.fill(V.AIR);
+  for (const {blockId,x,z} of fallingBlocks) w.setBlock(x,7,z,blockId);
+  const expected=V.buildMesh(w,c).opaque[0].vertices;
+  for (let i=1;i<expected.length;i+=6) expected[i]+=.25;
+  assert.deepEqual(new Float32Array(vertices),expected);
+  const calls=[], gl=new Proxy({},{get:()=>()=>{}});
+  const renderer=Object.assign(Object.create(V.Renderer.prototype),{gl,canvas:{clientWidth:800,clientHeight:600},
+    uniforms:{},attributes:[],waterFaces:[],drawAnimals:()=>calls.push('animals'),drawDynamic:v=>calls.push(v),
+    updateWater:()=>calls.push('water')});
+  for (const extras of [{},{fallingBlocks:[]},{fallingBlocks}]) renderer.draw(w,[2,2,2],0,0,null,0,[],extras);
+  assert.deepEqual(calls,['animals','water','animals','water','animals',vertices,'water']);
+});
+
 test('camera clears low ceilings and walls at the reach limit',()=>{
   const w=flat(), p=new V.Player([5.5,1,5]);
   p.pitch=0;
@@ -1043,6 +1193,49 @@ test('two stale tabs merge different seeds, metadata and deletes under one readw
   assert(final.load('B') && final.load('D'));
 });
 
+test('imports reject concurrent saves without advancing the revision seen by either backend',async()=>{
+  const SQL=await initSqlJs(), backend=indexedBackend(), local=memoryLocal();
+  const open=()=>V.SqliteStorage.connect(SQL,backend,new V.GameStorage(null));
+  for (const connect of [()=>new V.GameStorage(local.backend),open]) {
+    const writer=await connect(), seed='race';
+    await writer.save({seed,savedAt:10});
+    const reader=await connect(), old=reader.load(seed);
+    const unseen=await connect(), expectedRevision=unseen.currentRevision(seed);
+    assert.equal(unseen.seen.size,0);
+    await writer.save({seed,savedAt:20,playSeconds:42});
+    const stale={ok:false,reason:'stale'};
+    assert.deepEqual(await reader.importSnapshot(old),stale);
+    assert.equal(reader.seen.get(seed),10);
+    assert.deepEqual(await reader.save({...old,savedAt:30}),stale);
+    assert.deepEqual(await unseen.importSnapshot(old,{expectedRevision}),stale);
+    assert.equal(unseen.seen.size,0);
+    const fresh=await connect();
+    assert.equal(fresh.load(seed).playSeconds,42);
+    assert.equal((await fresh.importSnapshot(old)).savedAt,21);
+    for (const store of [writer,reader,unseen,fresh]) store.db?.close();
+  }
+});
+
+test('failed import persistence leaves unseen seeds untouched and SQLite rechecks legacy writes',async()=>{
+  const SQL=await initSqlJs(), local=memoryLocal(), backend=indexedBackend();
+  const snapshot={seed:'failed',version:2,savedAt:10};
+  local.save(snapshot);
+  const db=await V.SqliteStorage.connect(SQL,backend,local);
+  const blocked=new V.GameStorage({...local.backend,setItem(){throw Error('quota');}});
+  backend.fail=true;
+  for (const store of [blocked,db]) {
+    assert.equal((await store.importSnapshot(snapshot)).ok,false);
+    assert.equal(store.seen.size,0);
+  }
+  backend.fail=false;
+  const importing=db.importSnapshot(snapshot);
+  local.save({...snapshot,savedAt:30});
+  assert.deepEqual(await importing,{ok:false,reason:'stale'});
+  assert.equal(db.seen.size,0);
+  assert.equal(local.currentRevision(snapshot.seed),30);
+  db.db.close();
+});
+
 test('stale inventories cannot replace a newer save or revive a reset seed',async()=>{
   const SQL=await initSqlJs(), backend=indexedBackend(), local=memoryLocal();
   const open=()=>V.SqliteStorage.connect(SQL,backend,new V.GameStorage(local.backend));
@@ -1186,7 +1379,7 @@ test('tall animals cannot hop into low ceilings or clip them with the edge of th
 });
 
 // Drive the real menu handlers without requesting a WebGL or pointer lock context.
-async function menu({store,fetch}={}) {
+async function menu({store,fetch,downloads,worker}={}) {
   const fs=require('node:fs'), vm=require('node:vm');
   const nodes=new Map();
   function element() {
@@ -1200,16 +1393,26 @@ async function menu({store,fetch}={}) {
     return nodes.get(id);
   }
   const game={...V,Renderer:class { gl={isContextLost:()=>false}; icon(){} dispose(){} rebuild(){} draw(){} }};
+  if (worker) {
+    game.ChunkWorkerClient=class { constructor(){return worker;} };
+    game.Renderer.prototype.rebuild=()=>worker.rebuilds++;
+  }
   const window={VoxelCraft:game,localStorage:memoryLocal().backend,addEventListener(){}};
   const document={createElement:element,getElementById:get,querySelector:q=>get(q.slice(1)),
     addEventListener(type,fn){this[type]=fn;},exitPointerLock(){this.pointerLockElement=null;this.pointerlockchange();}};
+  if (downloads) {
+    window.confirm=()=>true;
+    window.innerWidth=1000;
+    window.innerHeight=700;
+    document.createElement=tag=>tag==='a' ? {click(){downloads.push(this);}} : element();
+  }
   get('picker').hidden=true;
   const controls=()=>['belt','backpack','grid','output','choices'].flatMap(id=>get(id).children);
   get('picker').contains=node=>controls().includes(node);
   get('picker').querySelector=selector=>controls().find(b=>selector===`[data-focus-key="${b.dataset.focusKey}"]`);
   get('game-canvas').requestPointerLock=()=>{document.pointerLockElement=get('game-canvas');document.pointerlockchange();};
   get.document=document;
-  const context=vm.createContext({window,document,location:{search:'?seed=A'},URLSearchParams,
+  const context=vm.createContext({window,document,location:{search:'?seed=A'},URLSearchParams,Blob,URL,
     performance,setTimeout,clearTimeout,fetch,requestAnimationFrame(fn){get.frame=fn;}});
   const run=name=>vm.runInContext(fs.readFileSync(require.resolve('../js/'+name+'.js'),'utf8'),context);
   run('storage');
@@ -1217,6 +1420,173 @@ async function menu({store,fetch}={}) {
   await run('main');
   return get;
 }
+
+test('streaming bounds pending work, prioritizes nearby chunks and falls back after worker failure',async()=>{
+  const worker={
+    pendingGenerate:new Set(), pendingMesh:new Map(), rebuilds:0, active:true,
+    reset(world){this.world=world;},isActive(){return this.active;},flushPatches(){},unload(){},
+    queueGenerate(world,x,z){this.pendingGenerate.add(`${x},${z}`);},
+    queueMesh(world,c){this.pendingMesh.set(`${c.cx},${c.cz}`,c.meshRev);}
+  };
+  const get=await menu({store:memoryLocal(),worker});
+  const [px,,pz]=worker.world.spawn(), cx=V.chunkCoord(px),cz=V.chunkCoord(pz);
+  for (const [dx,dz] of [[0,1],[1,0],[0,-1],[-1,0]]) worker.world.load(cx+dx,cz+dz);
+  get.frame(performance.now());
+  assert.equal(worker.pendingGenerate.size,2);
+  assert.equal(worker.pendingMesh.size,3);
+  assert.equal(worker.pendingMesh.keys().next().value,`${cx},${cz}`);
+  for (const key of worker.pendingGenerate) {
+    const [x,z]=key.split(',').map(Number);
+    assert.equal((x-cx)**2+(z-cz)**2,2);
+  }
+  worker.world.chunkAt(cx,cz).urgent=true;
+  get.frame(performance.now());
+  assert.equal(worker.rebuilds,1);
+  worker.active=false;
+  const count=worker.world.chunks.size;
+  get.frame(performance.now());
+  assert.equal(worker.world.chunks.size,count+1);
+});
+
+test('placing and mining a corner immediately rebuilds both bordering chunks and the AO diagonal',async()=>{
+  const store=memoryLocal(), world=new V.World('A'), player=new V.Player([-.5,250.001,3.5]);
+  player.pitch=0;
+  world.setBlock(-1,249,3,V.STONE);
+  world.setBlock(-1,251,-1,V.STONE);
+  const state=new V.GameState({seed:'A'});
+  state.inventory=[V.createStack(V.DIRT,2)];
+  store.save(state.snapshot(world,player));
+  const worker={reset(w){this.world=w;},isActive:()=>true,patchCell(){},flushPatches(){},
+    pendingGenerate:new Set(),pendingMesh:new Map(),queueGenerate(){},queueMesh(){},rebuilds:0};
+  const get=await menu({store,worker});
+  get('play').click();
+  const click=button=>get.document.mousedown({button,preventDefault(){}});
+  click(2);
+  const urgent=()=>[...worker.world.chunks].filter(([,c])=>c.urgent).map(([key])=>key).sort();
+  assert.deepEqual(urgent(),['-1,-1','-1,0','0,-1','0,0']);
+  let now=performance.now();
+  get.frame(now+=50);
+  assert.equal(worker.rebuilds,4);
+  assert.deepEqual(urgent(),[]);
+  click(0);
+  for (let i=0;i<40 && worker.rebuilds===4;i++) get.frame(now+=50);
+  assert.equal(worker.world.getBlock(-1,251,0),V.AIR);
+  assert.equal(worker.rebuilds,8);
+});
+
+function cardAction(get,seed,label) {
+  const card=get('world-list').children.find(c=>c.children[0].textContent===seed);
+  return card.children.find(b=>b.textContent===label).click();
+}
+
+test('repeated card Load cannot confirm discarding an unsaved world',async()=>{
+  const store=memoryLocal();
+  store.save({seed:'A',edits:{'0,0':[[11000,4]]}});
+  store.save({seed:'B'});
+  const get=await menu({store});
+  store.save=()=>({ok:false});
+  await get('save-world').click();
+  for (let i=0;i<2;i++) {
+    await cardAction(get,'B','Load');
+    assert.equal(get('state-edits').textContent,'1 edit');
+    assert.equal(get('state-saved').textContent,'Unsaved');
+    assert.equal(get('load-seed').textContent,'Discard & load');
+    assert.equal(get.document.activeElement,get('load-seed'));
+  }
+  await get('seed-form').submit({submitter:get('load-seed'),preventDefault(){}});
+  assert.equal(get('state-edits').textContent,'0 edits');
+  assert.equal(store.getLastSeed(),'B');
+});
+
+test('repeated active card Delete only arms the dedicated reset button',async()=>{
+  const store=memoryLocal();
+  store.save({seed:'A',edits:{'0,0':[[11000,4]]}});
+  const get=await menu({store});
+  await cardAction(get,'A','Delete');
+  await cardAction(get,'A','Delete');
+  assert.equal(get('reset-world').textContent,'Confirm reset?');
+  assert.equal(get.document.activeElement,get('reset-world'));
+  assert.equal(get('state-edits').textContent,'1 edit');
+  assert(store.load('A'));
+  await get('reset-world').click();
+  assert.equal(store.load('A'),null);
+  assert.equal(get('world-list').children.length,0);
+});
+
+test('world list caches enumeration through dirty renders and refreshes on save and pause',async()=>{
+  const store=memoryLocal(), list=store.listWorlds.bind(store);
+  store.save({seed:'B'});
+  let calls=0;
+  store.listWorlds=()=>{calls++; return list();};
+  const get=await menu({store}), cards=get('world-list'), first=cards.children[0];
+  assert.equal(calls,1);
+  const saving=get('save-world').click();
+  assert.equal(calls,1);
+  assert.equal(cards.children[0],first);
+  await saving;
+  assert.equal(calls,2);
+  assert.equal(cards.children.length,2);
+  get('play').click();
+  store.save({seed:'C'});
+  get.document.exitPointerLock();
+  assert.equal(calls,3);
+  assert.equal(cards.children.length,3);
+});
+
+test('world manager downloads live saves, rejects broken files, switches, deletes and displays item details',async()=>{
+  const store=memoryLocal(), downloads=[];
+  store.save({seed:'B',playSeconds:4330});
+  const get=await menu({store,downloads});
+  const cards=()=>get('world-list').children;
+  const action=(card,label)=>card.children.find(b=>b.textContent===label).click();
+  assert.equal(cards()[0].children[0].textContent,'B');
+  assert.match(cards()[0].children[1].textContent,/1h 12m/);
+  await action(cards()[0],'Load');
+  assert.equal(get('seed-input').value,'B');
+  assert.equal(cards()[0].children[1].textContent,'Active');
+  get('export-world').click();
+  assert.equal(downloads[0].download,'voxelcraft-B.json');
+  const text=await (await fetch(downloads[0].href)).text();
+  const {snapshot}=V.parseWorldImport(text);
+  assert.equal(snapshot.seed,'B');
+  assert.equal(snapshot.dayPhase,.25);
+  const input=get('import-file');
+  let opened=false;
+  input.click=()=>{opened=true;};
+  get('import-world').click();
+  assert(opened);
+  input.files=[{text:async()=>'{'}];
+  await input.change();
+  assert.match(get('status').textContent,/Invalid JSON/);
+  assert.equal(get('seed-input').value,'B');
+  input.files=[{text:async()=>JSON.stringify({...snapshot,seed:'C',dayPhase:.75,
+    inventory:[V.createStack(V.ITEMS.WOOD_PICKAXE,1,8),V.createStack(V.ITEMS.BREAD)]})}];
+  await input.change();
+  assert.match(get('status').textContent,/Imported/);
+  assert.equal(get('seed-input').value,'C');
+  assert.equal(cards().length,2);
+  await action(cards().find(c=>c.children[0].textContent==='B'),'Delete');
+  assert.equal(cards().length,1);
+  assert.equal(store.load('B'),null);
+  get('play').click();
+  get.frame(performance.now());
+  assert.equal(get('time-status').textContent,'Night · N');
+  get.document.keydown({code:'KeyN'});
+  get.frame(performance.now());
+  assert.equal(get('time-status').textContent,'Dawn · N');
+  get.document.keydown({code:'KeyE'});
+  const [tool,food]=get('belt').children;
+  const tip=get('slot-tooltip');
+  tip.offsetWidth=200; tip.offsetHeight=80;
+  tool.mousemove({clientX:100,clientY:100});
+  assert.match(tip.textContent,/Mining tier 1.*\nSpeed 2.*Attack damage.*\nDurability 8\/59/);
+  assert.equal(tool.children.at(-1).dataset.wear,'low');
+  assert.equal(tip.style.left,'118px');
+  tool.mouseleave();
+  assert(tip.hidden);
+  food.mousemove({clientX:200,clientY:200});
+  assert.match(tip.textContent,/Bread\nHunger.*Saturation/);
+});
 
 test('inventory and crafting redraws restore keyboard focus to the same slot',async()=>{
   const get=await menu({store:memoryLocal()});
@@ -1308,7 +1678,7 @@ test('reset and switch wait for durable writes, preserve failed world, ignore st
   const get=await menu({store});
   store.clear=store.save=()=>new Promise(resolve=>pending.push(resolve));
   const save=()=>get('save-world').click();
-  const submit=()=>get('seed-form').submit({preventDefault(){}});
+  const submit=()=>get('seed-form').submit({submitter:get('load-seed'),preventDefault(){}});
   const reset=()=>get('reset-world').click();
   await reset();
   const clearing=reset();

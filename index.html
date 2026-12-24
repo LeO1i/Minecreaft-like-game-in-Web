@@ -21,6 +21,7 @@
   <script defer src="vendor/sql-wasm.js"></script>
   <script defer src="js/entities.js"></script>
   <script defer src="js/storage.js"></script>
+  <script defer src="js/worker-client.js"></script>
   <script defer src="js/main.js"></script>
 </head>
 <body>
@@ -32,6 +33,7 @@
     </div>
     <div id="weather-status" class="block-label"></div>
     <div id="camera-status" class="block-label"></div>
+    <div id="time-status" class="block-label"></div>
     <div id="flash"></div>
     <section class="hud" aria-label="Block hotbar">
       <p id="selected-block" class="block-label" aria-live="polite"></p>
@@ -39,6 +41,7 @@
       <div id="hotbar" class="hotbar"></div>
     </section>
     <section id="picker" class="overlay" hidden>
+      <div id="slot-tooltip" role="tooltip" hidden></div>
       <div id="drag-cursor" class="drag-cursor" hidden></div>
       <div class="menu">
         <header><h2 id="station"></h2><button class="secondary" id="close-picker">Close (E)</button></header>
@@ -58,7 +61,8 @@
     </section>
     <section id="overlay" class="overlay" aria-labelledby="menu-title">
       <div class="menu">
-        <h1 id="menu-title">Voxel<span>Craft</span></h1>
+        <div class="session">
+        <h1 id="menu-title"><svg viewBox="0 0 32 34" aria-hidden="true"><path fill="#207b62" d="M1 9L16 1l15 8v16l-15 8L1 25z"/><path fill="#42ce93" d="M1 9l15 8v16L1 25z"/><path fill="#a0ffcd" d="M1 9L16 1l15 8-15 8z"/><path fill="#0d433f" d="M16 23l5-3v3l5-3v-4l5-3v12l-15 8z"/><path fill="#176251" d="M1 15l5 3v3l5 3v-4l5 3v10L1 25z"/></svg>Voxel<span>Craft</span></h1>
         <div class="state-bar" aria-label="World state">
           <span id="state-phase" class="pill">Menu</span>
           <span id="engine">Opening…</span>
@@ -78,6 +82,7 @@
           </div>
         </form>
         <p id="status" role="status" hidden></p>
+        <h3>Controls</h3>
         <dl class="controls">
           <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
           <div><dt><kbd>Space</kbd></dt><dd>Jump / swim up</dd></div>
@@ -87,8 +92,31 @@
           <div><dt><kbd>E</kbd> / <kbd>Q</kbd></dt><dd>Inventory &amp; craft / drop one</dd></div>
           <div><dt><kbd>Shift</kbd> / <kbd>T</kbd></dt><dd>Sprint / cycle weather</dd></div>
           <div><dt><kbd>F5</kbd> / <kbd>V</kbd></dt><dd>Cycle camera view</dd></div>
+          <div><dt><kbd>N</kbd></dt><dd>Cycle time of day</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
         </dl>
+        </div>
+        <section class="manager" aria-labelledby="manager-title">
+          <h2 id="manager-title">World Manager</h2>
+          <div class="actions">
+            <button id="export-world" class="secondary" disabled>Export save</button>
+            <button id="import-world" class="secondary" disabled>Import save</button>
+            <input id="import-file" type="file" accept=".json,application/json" hidden>
+          </div>
+          <div id="world-list"></div>
+          <div class="empty-worlds">
+            <svg viewBox="0 0 160 80" aria-hidden="true" shape-rendering="crispEdges">
+              <path fill="#ffdb92" d="M100 12h18v18h-18z"/>
+              <path fill="#72979d" d="M4 58V46h10v-9h11v-9h11v9h10v9h12V34h8V24h9V14h10v10h8v10h8v9h19v-7h11v-8h8v8h9v10h8v12z"/>
+              <path fill="#dcf6eb" d="M58 34h8V24h9V14h10v10h8v10H83v-4h-9v4z"/>
+              <path fill="#23635f" d="M4 58h19V48h17v-8h12v8h14v8h28v-8h24v-6h17v7h13v9h8v6H4z"/>
+              <path fill="#46c88d" d="M4 58h28v5h24v6h48v-6h26v-5h26v6h-26v5h-26v6H56v-6H32v-5H4z"/>
+              <path fill="#103e38" d="M15 58V37H9V21h6v-7h12v7h6v16h-6v21zm112 0V46h-5V30h5v-6h10v6h5v16h-5v12z"/>
+            </svg>
+            <strong>No saved worlds yet</strong>
+            <p>Choose Save now to keep your first world here.</p>
+          </div>
+        </section>
       </div>
     </section>
   </main>

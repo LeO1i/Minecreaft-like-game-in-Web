@@ -3,6 +3,7 @@
   const { CHUNK_SIZE: SIZE, chunkCoord, localCoord } = game;
   const MIN_Y = -64, MAX_Y = 319, HEIGHT = MAX_Y - MIN_Y + 1;
   const WATER_LEVEL = 62;
+  const GRAVITY_DELAY = .08, FALLING_GRAVITY = 20, FALLING_MAX_SPEED = 32, MAX_FALLING_BLOCKS = 256;
   const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, WOOD = 4, LEAVES = 5, SAND = 6, WATER = 7;
   const blocks = [
     { name: 'Air', solid: false },
@@ -29,6 +30,7 @@
     blocks.push({name:ore+' Ore',solid:true,top:tile,side:tile,bottom:tile});
   });
   blocks.forEach((b,i) => game[b.name.toUpperCase().replace(/ /g, '_')] = i);
+  blocks[SAND].gravity = blocks[game.GRAVEL].gravity = true;
   Object.assign(blocks[LAVA], { solid:false, liquid:'lava', maxLevel:3, emissive:true });
   blocks[game.GLASS].translucent = blocks[game.GLOWSTONE].emissive = blocks[BEDROCK].unbreakable = true;
   const sides = [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
@@ -182,6 +184,9 @@
       this.seed = hashSeed(this.seedText);
       this.chunks = new Map();
       this.edits = new Map();
+      this.gravityQueue = new Map();
+      this.fallingBlocks = [];
+      this.nextFallingId = 1;
       this.queues = [WATER,LAVA].map(id => ({id, period:id === WATER ? .2 : .65, elapsed:0, cells:new Map()}));
     }
 
@@ -198,22 +203,25 @@
 
     dirty(cx, cz) {
       const chunk = this.chunkAt(cx, cz);
-      if (chunk) chunk.dirty = true;
+      if (chunk) { chunk.dirty=true; chunk.meshRev++; }
     }
 
     dirtyNeighbors(cx, cz) {
-      this.dirty(cx - 1, cz);
-      this.dirty(cx + 1, cz);
-      this.dirty(cx, cz - 1);
-      this.dirty(cx, cz + 1);
+      for (let x=-1;x<=1;x++) for (let z=-1;z<=1;z++) if (x || z) this.dirty(cx+x,cz+z);
     }
 
     load(cx, cz) {
       const existing = this.chunkAt(cx, cz);
       if (existing) return existing;
-      const chunk = { cx, cz, data: this.generateChunkData(cx, cz), fluid:new Uint8Array(SIZE*HEIGHT*SIZE), dirty: true, mesh: null };
+      return this.attachChunk(cx,cz,this.generateChunkData(cx,cz));
+    }
+
+    attachChunk(cx,cz,data) {
+      for (const [i,[block]] of this.edits.get(key(cx,cz)) || []) data[i]=block;
+      const chunk={cx,cz,data,fluid:new Uint8Array(data.length),meshRev:0,mesh:null};
       chunk.maxY=highestLayer(chunk.data);
       this.chunks.set(key(cx, cz), chunk);
+      this.dirty(cx,cz);
       this.restoreFluid(chunk);
       this.dirtyNeighbors(cx, cz);
       return chunk;
@@ -319,6 +327,9 @@
 
     unload(cx, cz) {
       this.chunks.delete(key(cx, cz));
+      for (const [k,cell] of this.gravityQueue) {
+        if (chunkCoord(cell.x)===cx && chunkCoord(cell.z)===cz) this.gravityQueue.delete(k);
+      }
       this.dirtyNeighbors(cx, cz);
     }
 
@@ -398,6 +409,70 @@
       }
     }
 
+    scheduleGravity(x, y, z) {
+      if (y<=MIN_Y || y>MAX_Y) return;
+      const k=`${x},${y},${z}`;
+      if (!this.gravityQueue.has(k)) this.gravityQueue.set(k,{x,y,z,timer:GRAVITY_DELAY});
+    }
+
+    canFallInto(x, y, z) {
+      if (y<=MIN_Y || !this.chunkAt(chunkCoord(x),chunkCoord(z))) return false;
+      return !blocks[this.getBlock(x,y,z)]?.solid;
+    }
+
+    tickGravity(dt, callbacks={}) {
+      if (!Number.isFinite(dt) || dt<=0) return;
+      // Check support before removing any voxels so even newly built pillars cascade in order.
+      const ready=[];
+      for (const [k,cell] of this.gravityQueue) {
+        cell.timer-=dt;
+        if (cell.timer>1e-9) continue;
+        this.gravityQueue.delete(k);
+        const {x,y,z}=cell;
+        if (!this.chunkAt(chunkCoord(x),chunkCoord(z))) continue;
+        const blockId=this.getBlock(x,y,z);
+        if (!blocks[blockId]?.gravity || !this.canFallInto(x,y-1,z)) continue;
+        ready.push({x,y,z,blockId});
+      }
+      for (const {x,y,z,blockId} of ready) {
+        if (this.fallingBlocks.length>=MAX_FALLING_BLOCKS) {
+          this.scheduleGravity(x,y,z);
+          continue;
+        }
+        this.setBlock(x,y,z,AIR);
+        this.fallingBlocks.push({id:this.nextFallingId++,blockId,x,y,z,vy:0,age:0});
+        callbacks.onFall?.(x,y,z,blockId);
+      }
+
+      const steps=Math.max(1,Math.ceil(dt*60)), stepDt=dt/steps;
+      for (let i=this.fallingBlocks.length-1;i>=0;i--) {
+        const fb=this.fallingBlocks[i], {x,z,blockId}=fb;
+        if (!this.chunkAt(chunkCoord(x),chunkCoord(z))) continue;
+        for (let s=0;s<steps;s++) {
+          fb.age+=stepDt;
+          fb.vy=Math.max(-FALLING_MAX_SPEED,fb.vy-FALLING_GRAVITY*stepDt);
+          const nextY=fb.y+fb.vy*stepDt, belowY=Math.floor(nextY);
+          if (belowY<MIN_Y || this.isSolid(x,belowY,z)) {
+            const landY=belowY+1;
+            const y=this.isSolid(x,landY,z) ? landY+1 : landY;
+            if (y<=MAX_Y && !this.isSolid(x,y,z) && this.setBlock(x,y,z,blockId)) {
+              callbacks.onLand?.(x,y,z,blockId);
+            } else {
+              callbacks.onDrop?.(blockId,x+.5,Math.min(MAX_Y,landY)+.5,z+.5);
+            }
+            this.fallingBlocks.splice(i,1);
+            break;
+          }
+          fb.y=nextY;
+          if (fb.age>30) {
+            callbacks.onDrop?.(blockId,x+.5,Math.max(MIN_Y+1,fb.y)+.5,z+.5);
+            this.fallingBlocks.splice(i,1);
+            break;
+          }
+        }
+      }
+    }
+
     setBlock(x, y, z, block, level=0) {
       if (!validLevel(block,level)) return false;
       if (y <= MIN_Y || y > MAX_Y || !blocks[block]) return false;
@@ -412,8 +487,12 @@
       let edits = this.edits.get(key(cx, cz));
       if (!edits) this.edits.set(key(cx, cz), edits = new Map());
       edits.set(i, [block,level]);
+      if (blocks[block].gravity) this.scheduleGravity(x,y,z);
+      if (!blocks[block].solid) this.scheduleGravity(x,y+1,z);
       this.wake(x,y,z);
-      chunk.dirty = true;
+      this.dirty(cx,cz);
+      this.onChunkMutated?.(cx,cz,i,block,level);
+      if ((lx===0 || lx===SIZE-1) && (lz===0 || lz===SIZE-1)) this.dirty(cx+(lx?1:-1),cz+(lz?1:-1));
       if (lx === 0) this.dirty(cx - 1, cz);
       if (lx === SIZE - 1) this.dirty(cx + 1, cz);
       if (lz === 0) this.dirty(cx, cz - 1);
@@ -431,7 +510,23 @@
 
     exportEdits() {
       const result = {};
-      for (const [chunkKey, chunkEdits] of this.edits.entries()) {
+      // Settle bottom-up in private edit maps, including paused blocks in streamed-out chunks.
+      const edits=new Map(this.edits), terrain=new Map();
+      for (const {x,y,z,blockId} of [...this.fallingBlocks].sort((a,b)=>a.y-b.y)) {
+        const cx=chunkCoord(x), cz=chunkCoord(z), k=key(cx,cz);
+        if (!terrain.has(k)) {
+          terrain.set(k,this.chunkAt(cx,cz)?.data ?? this.generateChunkData(cx,cz));
+          edits.set(k,new Map(this.edits.get(k)));
+        }
+        const data=terrain.get(k), changes=edits.get(k);
+        const at=h=>index(localCoord(x),h,localCoord(z));
+        const solid=i=>blocks[changes.get(i)?.[0] ?? data[i]]?.solid;
+        let h=Math.floor(y);
+        while (h>MIN_Y && !solid(at(h))) h--;
+        do { h++; } while (h<=MAX_Y && solid(at(h)));
+        if (h<=MAX_Y) changes.set(at(h),[blockId,0]);
+      }
+      for (const [chunkKey, chunkEdits] of edits) {
         if (!chunkEdits.size) continue;
         result[chunkKey] = Array.from(chunkEdits, ([i,[b,l]]) => l ? [i,b,l] : [i,b]);
       }
@@ -464,7 +559,7 @@
         chunk.data = this.generateChunkData(chunk.cx, chunk.cz);
         chunk.maxY=highestLayer(chunk.data);
         this.restoreFluid(chunk);
-        chunk.dirty = true;
+        this.dirty(chunk.cx,chunk.cz);
         this.dirtyNeighbors(chunk.cx, chunk.cz);
       }
       return count;
@@ -477,6 +572,9 @@
     }
 
     resetEdits() {
+      this.gravityQueue.clear();
+      this.fallingBlocks.length=0;
+      this.nextFallingId=1;
       this.edits.clear();
       this.chunks.clear();
       for (const q of this.queues) q.cells.clear();
@@ -500,7 +598,7 @@
       // Move above any unbreakable obstruction before clearing the landing pad.
       let floor = WATER_LEVEL;
       while (this.getBlock(0,floor+1,0)===BEDROCK || this.getBlock(0,floor+2,0)===BEDROCK) floor++;
-      this.setBlock(0, floor, 0, SAND);
+      this.setBlock(0, floor, 0, COBBLESTONE);
       this.setBlock(0, floor + 1, 0, AIR);
       this.setBlock(0, floor + 2, 0, AIR);
       return [0.5, floor + 1.001, 0.5];
@@ -508,5 +606,6 @@
   }
 
   Object.assign(game, { MIN_Y, MAX_Y, HEIGHT, WATER_LEVEL, AIR, WATER, blocks, World,
+    GRAVITY_DELAY, FALLING_GRAVITY, FALLING_MAX_SPEED, MAX_FALLING_BLOCKS,
     worldIndex:index, indexY, highestLayer, sampleUniformY, sampleTriangularY, ORE_DISTRIBUTIONS });
 })();

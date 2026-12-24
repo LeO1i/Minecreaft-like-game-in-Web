@@ -36,6 +36,9 @@
   meter(hearts,'♥');
   const drumsticks=meter(byId('hunger'),'🍗');
   const cameraStatus=byId('camera-status');
+  const timeStatus=byId('time-status'), tooltip=byId('slot-tooltip');
+  const worldList=byId('world-list'), importFile=byId('import-file');
+  const importButton=byId('import-world'), exportButton=byId('export-world');
   const cameraLabels={first:'1st Person','third-back':'3rd Back','third-front':'3rd Front'};
   const RADIUS = 3;
   const AUTO_SAVE_DEBOUNCE_MS = 800;
@@ -55,6 +58,9 @@
     return;
   }
 
+  const chunkWorkers=game.ChunkWorkerClient ? new game.ChunkWorkerClient({
+    onMeshReady:(chunk,mesh)=>renderer.uploadMesh(chunk,mesh)
+  }) : null;
   const legacy=new GameStorage();
   let storage=legacy;
   try { storage=await game.SqliteStorage.open(legacy); } catch { /* restricted origin */ }
@@ -99,7 +105,9 @@
       minePhase:h.minePhase,equipProgress:1-h.equipTimer/equipDuration};
   }
   function initSurvival(saved) {
-    weather=new game.WeatherSystem(saved?.weather);
+    weather=new game.WeatherSystem({...saved?.weather,dayPhase:saved?.dayPhase});
+    chunkWorkers?.reset(world);
+    if (chunkWorkers?.isActive()) world.onChunkMutated=(...args)=>chunkWorkers.patchCell(...args);
     drops=new game.DropManager(world,saved?.drops);
     const starter=[[I.WOOD_PICKAXE,1],[I.WOOD_SWORD,1],[I.BREAD,5],[I.PLANKS,16],
       [I.COBBLESTONE,16],[I.CRAFTING_TABLE,1],[I.GLOWSTONE,4],[I.DIRT,16],[I.WOOD,8]];
@@ -128,6 +136,13 @@
   let resetArmed = false;
   let resetArmTimer = null;
   let pendingDiscardSeed = null;
+
+  function armReset() {
+    if (resetArmed) return;
+    resetArmed = true;
+    resetButton.textContent = 'Confirm reset?';
+    resetArmTimer = setTimeout(clearResetArm, 4000);
+  }
 
   function clearResetArm() {
     resetArmed = false;
@@ -176,6 +191,104 @@
     return true;
   }
 
+  function download(snapshot) {
+    try {
+      const blob=new Blob([game.serializeWorldExport(snapshot)],{type:'application/json'});
+      const url=URL.createObjectURL(blob), link=document.createElement('a');
+      link.href=url;
+      link.download=`voxelcraft-${snapshot.seed.replace(/[\\/:*?"<>|]/g,'_')}.json`;
+      link.click();
+      setTimeout(()=>URL.revokeObjectURL(url),1000);
+      showStatus(`Exported “${snapshot.seed}”.`);
+    } catch { showStatus('Could not export this world.'); }
+  }
+
+  function playTime(seconds) {
+    const minutes=Math.floor(seconds/60);
+    return minutes>=60 ? `${Math.floor(minutes/60)}h ${minutes%60}m` : `${minutes}m ${Math.floor(seconds%60)}s`;
+  }
+
+  let listSignature, cachedWorlds=null;
+  function renderWorlds(disabled) {
+    if (!worldList || overlay.hidden || !storage.listWorlds) return;
+    const worlds=cachedWorlds ??= storage.listWorlds();
+    const signature=JSON.stringify([worlds,state.seed,disabled]);
+    if (listSignature===signature) return;
+    listSignature=signature;
+    worldList.textContent='';
+    for (const {seed,savedAt,playSeconds,editCount} of worlds) {
+      const active=seed===state.seed;
+      const card=document.createElement('article');
+      const add=(tag,text,style)=>{
+        const node=document.createElement(tag);
+        node.textContent=text;
+        node.className=style;
+        card.append(node);
+        return node;
+      };
+      add('strong',seed,'world-name');
+      if (active) add('span','Active','pill');
+      add('p',`${playTime(playSeconds)} · ${editCount} edits`,'stats');
+      add('p',`Saved ${new Date(savedAt).toLocaleString()}`,'timestamp');
+      const action=(label,fn)=>{
+        const b=add('button',label,label==='Delete'?'secondary danger':'secondary');
+        b.disabled=disabled;
+        b.addEventListener('click',fn);
+      };
+      action('Load',()=>{ seedInput.value=seed; return switchSeed(); });
+      action('Export',()=>download(active ? state.snapshot(world,player,animals,weather,drops) : storage.load(seed)));
+      action('Delete',async()=>{
+        if (active) {
+          clearSeedDiscard();
+          armReset();
+          resetButton.focus();
+          showStatus('Choose Confirm reset to delete the active world.');
+          return;
+        }
+        if (!window.confirm(`Delete “${seed}” and all saved progress?`)) return;
+        transitioning=true;
+        renderStateUI();
+        try {
+          if (!await storage.clear(seed)) throw new Error();
+          cachedWorlds=null;
+          showStatus(`Deleted “${seed}”.`);
+        } catch { showStatus('Could not delete this world.'); }
+        finally { transitioning=false; renderStateUI(); }
+      });
+      worldList.append(card);
+    }
+  }
+
+  exportButton?.addEventListener('click',()=>download(state.snapshot(world,player,animals,weather,drops)));
+  importButton?.addEventListener('click',()=>importFile?.click());
+  importFile?.addEventListener('change',async()=>{
+    const file=importFile.files?.[0];
+    if (!file || transitioning || state.phase===PHASES.LOST) return;
+    importFile.value='';
+    transitioning=true;
+    renderStateUI();
+    try {
+      const result=game.parseWorldImport(await file.text());
+      if (!result.ok) return showStatus(result.reason);
+      const {snapshot}=result;
+      const current=storage.currentRevision(snapshot.seed);
+      const expectedRevision=storage.seen.get(snapshot.seed) ?? current;
+      if ((current>0 || snapshot.seed===state.seed && state.dirty)
+        && !window.confirm(`Replace “${snapshot.seed}” with the imported save?`)) return;
+      if (snapshot.seed!==state.seed && (state.dirty || state.played) && !await saveNow(false,true))
+        return showStatus('Import canceled: could not save the active world.');
+      if (state.phase===PHASES.LOST) return;
+      const saved=await storage.importSnapshot(snapshot,{expectedRevision});
+      if (saved.reason==='stale') return showStatus('Import canceled: this world changed in another tab. Reload before importing.');
+      if (!saved.ok) return showStatus('Could not store the imported world.');
+      cachedWorlds=null;
+      if (state.phase===PHASES.LOST) return;
+      loadWorld(saved.seed);
+      showStatus(`Imported “${saved.seed}”.`);
+    } catch { showStatus('Could not read this save file.'); }
+    finally { transitioning=false; renderStateUI(); }
+  });
+
   function renderStateUI() {
     gameRoot.dataset.state = state.phase;
     statePhase.textContent = phaseLabel(state.phase);
@@ -191,6 +304,9 @@
       stateSaved.textContent = 'Not saved';
     }
     const contextLost = state.phase === PHASES.LOST || transitioning;
+    if (importButton) importButton.disabled=contextLost || !storageAvailable;
+    if (exportButton) exportButton.disabled=contextLost;
+    renderWorlds(contextLost);
     play.disabled = contextLost;
     saveButton.disabled = !storageAvailable || contextLost;
     resetButton.disabled = contextLost;
@@ -214,6 +330,7 @@
   }
 
   function loadWorld(seedName) {
+    cachedWorlds=null;
     clearResetArm();
     clearSeedDiscard();
     if (saveTimer) {
@@ -278,6 +395,7 @@
         game.appendSnapshotDrop(snapshot.drops,{itemId:stack.id,count:stack.count,durability:stack.durability,x,y,z,age:0});
       });
       result = await storage.save(snapshot);
+      if (result.ok) cachedWorlds=null;
     }
     catch (error) { result = {ok:false,error}; }
     if (origin !== state || ticket !== revision) return false;
@@ -328,6 +446,7 @@
       const def=getItemDef(stack.id);
       bar.max=(def.tool??def.armor).durability;
       bar.value=stack.durability;
+      bar.dataset.wear=bar.value/bar.max>.5 ? 'high' : bar.value/bar.max<.2 ? 'low' : 'mid';
       slot.title+=` · ${bar.value}/${bar.max}`;
       slot.append(bar);
     } else if (stack.count>1) {
@@ -401,6 +520,7 @@
     }
   }
   function releasePicker() {
+    if (tooltip) tooltip.hidden=true;
     returnContents(state.inventory,spill);
     grid=[];
     cursorStack=cursorOrigin=rightDrag=null;
@@ -443,7 +563,23 @@
     }
   }
 
+  function describe(stack) {
+    const {name,tool,armor,food,fuelTime,isBlock}=getItemDef(stack.id);
+    const lines=[name];
+    if (tool) lines.push(`${tool.category} · Mining tier ${tool.tier}`,`Speed ${tool.speed} · Attack damage ${tool.damage}`);
+    if (armor) lines.push(`${armor.slot} · Defense ${armor.defense}`);
+    if (tool || armor) {
+      const max=(tool??armor).durability;
+      lines.push(`Durability ${stack.durability??max}/${max}`);
+    }
+    if (food) lines.push(`Hunger +${food.hunger} · Saturation +${food.saturation}`);
+    if (isBlock) lines.push('Block');
+    if (fuelTime) lines.push(`Fuel · ${fuelTime}s burn time`);
+    return lines.join('\n');
+  }
+
   function populatePicker() {
+    if (tooltip) tooltip.hidden=true;
     const inv=state.inventory, furnace=station===I.FURNACE, size=station===I.CRAFTING_TABLE?3:2;
     byId('station').textContent=getItemDef(station)?.name??'Survival inventory';
     byId('instructions').textContent='Click to move a stack. Right-click to split it or drag with the right button to place one per slot.';
@@ -452,11 +588,30 @@
     const button=(parent,stack,action,number)=>{
       const b=document.createElement('button');
       paint(b,stack,number);
+      if (parent==='output') hover(b,stack);
       b.onclick=action;
       b.dataset.focusKey=`${parent}-${byId(parent).children.length}`;
       byId(parent).append(b);
       return b;
     };
+    function hover(b,stack,visit) {
+      const title=b.title;
+      const move=event=>{
+        visit?.(event);
+        if (!tooltip || !stack || event.buttons || event.clientX==null) return;
+        b.title='';
+        tooltip.textContent=describe(stack);
+        tooltip.hidden=false;
+        tooltip.style.left=Math.max(4,Math.min(event.clientX+18,window.innerWidth-tooltip.offsetWidth-8))+'px';
+        tooltip.style.top=Math.max(4,Math.min(event.clientY+18,window.innerHeight-tooltip.offsetHeight-8))+'px';
+      };
+      b.addEventListener('mouseenter',move);
+      b.addEventListener('mousemove',move);
+      b.addEventListener('mouseleave',()=>{
+        b.title=title;
+        if (tooltip) tooltip.hidden=true;
+      });
+    }
     let dragPayload=null, dragging=null, dropTarget=null;
     function clearDrag(refresh=true) {
       if (dragging) delete dragging.dataset.dragging;
@@ -537,11 +692,11 @@
         rightDrag.add(key);
         interact(kind,index,true,true);
       };
-      b.addEventListener('mouseenter',visit);
-      b.addEventListener('mousemove',visit);
+      hover(b,stack,visit);
       b.draggable=Boolean(stack && !cursorStack);
       b.addEventListener('dragstart',event=>{
         if (!b.draggable) return;
+        if (tooltip) tooltip.hidden=true;
         dragPayload={kind,index};
         dragActive=true;
         dragging=b;
@@ -646,6 +801,7 @@
 
   function closePicker() {
     releasePicker();
+    cachedWorlds=null;
     overlay.hidden=false;
     play.click();
   }
@@ -668,6 +824,7 @@
   byId('respawn').onclick=()=>{
     player.respawn(world);
     death.hidden=true;
+    cachedWorlds=null;
     overlay.hidden=false;
     state.setPhase(PHASES.PAUSED);
     saveNow();
@@ -690,6 +847,7 @@
     if (document.pointerLockElement === canvas) document.exitPointerLock();
     play.disabled = true;
     picker.hidden=death.hidden=true;
+    cachedWorlds=null;
     overlay.hidden = false;
     state.setPhase(PHASES.LOST);
     showStatus('The graphics context was lost. Reload to start again.');
@@ -700,7 +858,7 @@
     renderer.onAtlasUpdated=refresh;
     for (const chunk of world.chunks.values()) {
       chunk.mesh = null;
-      chunk.dirty = true;
+      world.dirty(chunk.cx,chunk.cz);
     }
     play.disabled = false;
     state.setPhase(state.played ? PHASES.PAUSED : PHASES.MENU);
@@ -738,12 +896,7 @@
   resetButton.addEventListener('click', async () => {
     if (transitioning || state.phase === PHASES.LOST) return;
     clearSeedDiscard();
-    if (!resetArmed) {
-      resetArmed = true;
-      resetButton.textContent = 'Confirm reset?';
-      resetArmTimer = setTimeout(clearResetArm, 4000);
-      return;
-    }
+    if (!resetArmed) return armReset();
     clearResetArm();
     transitioning = true;
     revision++;
@@ -753,6 +906,7 @@
     let cleared = false;
     try { cleared = await storage.clear(state.seed); }
     catch { /* retain the active world */ }
+    if (cleared) cachedWorlds=null;
     transitioning = false;
     renderStateUI();
     if (!cleared && storageAvailable) {
@@ -780,12 +934,15 @@
   seedForm.addEventListener('keydown', event => {
     if (event.key === 'Escape') clearSeedDiscard();
   });
-  seedForm.addEventListener('submit', async event => {
+  seedForm.addEventListener('submit', event => {
     event.preventDefault();
+    return switchSeed({fromDiscardConfirm:event.submitter===loadSeedButton});
+  });
+  async function switchSeed({fromDiscardConfirm=false}={}) {
     if (transitioning || state.phase === PHASES.LOST) return;
     clearResetArm();
     const nextSeed = normalizeSeed(seedInput.value);
-    const discardConfirmed = pendingDiscardSeed === nextSeed;
+    const discardConfirmed = fromDiscardConfirm && pendingDiscardSeed === nextSeed;
     clearSeedDiscard();
     if (nextSeed === state.seed) {
       showStatus('Already using seed "' + nextSeed + '".');
@@ -798,6 +955,7 @@
       renderStateUI();
       pendingDiscardSeed = nextSeed;
       loadSeedButton.textContent = 'Discard & load';
+      loadSeedButton.focus();
       showStatus('Could not save world "' + state.seed + '". Choose Discard & load to switch to "' + nextSeed
         + '" and lose unsaved progress. Edit the seed or press Escape to cancel.');
       return;
@@ -814,13 +972,14 @@
     showStatus(restored
       ? 'Loaded saved world "' + nextSeed + '".'
       : 'Started new world "' + nextSeed + '".');
-  });
+  }
 
   document.addEventListener('pointerlockchange', () => {
     keys.clear();
     stopMining();
     if (state.phase === PHASES.LOST || state.phase===PHASES.DEAD || !picker.hidden) return;
     const active = locked();
+    if (!active) cachedWorlds=null;
     overlay.hidden = active;
     crosshair.hidden = !active;
     if (active) {
@@ -875,6 +1034,7 @@
     }
     if (event.code==='KeyE' && !event.repeat) return openPicker();
     if (event.code==='KeyT' && !event.repeat) { weather.cycleWeather(); scheduleSave(); }
+    if (event.code==='KeyN' && !event.repeat) { weather.cycleTimeOfDay(); scheduleSave(); }
     if (event.code==='KeyQ' && !event.repeat && held()) {
       const [x,y,z]=player.eye(), dx=Math.sin(player.yaw),dz=-Math.cos(player.yaw);
       const stack=held();
@@ -920,6 +1080,16 @@
   function loot(stack,e) {
     drops.spawn(stack.id,stack.count,e.x,e.y+.45,e.z);
   }
+  function markUrgentEdit(x,z) {
+    // The one-block AO neighborhood includes the diagonal at chunk corners.
+    for (let cx=chunkCoord(x-1); cx<=chunkCoord(x+1); cx++) {
+      for (let cz=chunkCoord(z-1); cz<=chunkCoord(z+1); cz++) {
+        const chunk=world.chunkAt(cx,cz);
+        if (chunk) chunk.urgent=true;
+      }
+    }
+  }
+
   function mine(dt) {
     const target=player.target(world), bar=byId('mine-progress');
     const duration=game.getMiningTime(target?.blockId,held());
@@ -938,6 +1108,7 @@
     if (progress<1) return;
     resetProgress();
     if (!world.setBlock(x,y,z,AIR)) return;
+    markUrgentEdit(x,z);
     const stack=game.getBlockDrop(blockId,held());
     if (stack) drops.spawn(stack.id,stack.count,x+.5,y+.5,z+.5);
     wear(.02);
@@ -988,6 +1159,7 @@
       if ((existing === AIR || blocks[existing].liquid)
         && (!blocks[id].solid || !overlapsBlock(player.position, x, y, z))) {
         if (world.setBlock(x,y,z,id)) {
+          markUrgentEdit(x,z);
           swing('place',.22);
           consumeFromSlots(state.inventory,state.selected-1);
           changed();
@@ -1012,9 +1184,29 @@
       for (const chunk of world.chunks.values()) {
         if (Math.max(Math.abs(chunk.cx - cx), Math.abs(chunk.cz - cz)) > RADIUS) {
           renderer.dispose(chunk);
+          chunkWorkers?.unload(chunk.cx,chunk.cz);
           world.unload(chunk.cx, chunk.cz);
         }
       }
+    }
+    for (const chunk of world.chunks.values()) {
+      if (!chunk.urgent) continue;
+      if (chunk.dirty) renderer.rebuild(world,chunk);
+      chunk.urgent=false;
+    }
+    if (chunkWorkers?.isActive()) {
+      for (const key of chunkWorkers.pendingGenerate) {
+        const [x,z]=key.split(',').map(Number);
+        if (Math.max(Math.abs(x-cx),Math.abs(z-cz))>RADIUS) chunkWorkers.unload(x,z);
+      }
+      chunkWorkers.flushPatches();
+      for (const {x,z} of nearby) {
+        const chunk=world.chunkAt(x,z);
+        if (!chunk) {
+          if (chunkWorkers.pendingGenerate.size<2) chunkWorkers.queueGenerate(world,x,z);
+        } else if (chunk.dirty && chunkWorkers.pendingMesh.size<3) chunkWorkers.queueMesh(world,chunk);
+      }
+      return;
     }
     let meshes = 2;
     for (const { x, z } of nearby) {
@@ -1042,7 +1234,13 @@
       if (locked() && state.phase===PHASES.PLAYING) {
         const step=Math.min(dt,.05);
         world.tickFluids(step);
+        world.tickGravity(step, {
+          onFall: (x,y,z) => { markUrgentEdit(x,z); scheduleSave(); },
+          onLand: (x,y,z) => { markUrgentEdit(x,z); scheduleSave(); },
+          onDrop: (id,x,y,z) => { drops.spawn(id,1,x,y,z); scheduleSave(); }
+        });
         weather.update(step);
+        weather.advanceDay(step);
         animals.update(player.position,step,player,loot,weather);
         player.update(world, keys, dt);
         if (holding && player.hp) mine(step);
@@ -1064,6 +1262,8 @@
       const eyeLiquid=game.liquidAt(world,player.eye()), cameraLiquid=game.liquidAt(world,camera.eye);
       const cameraLabel=cameraLabels[camera.mode]+' · F5/V';
       if (cameraStatus.textContent!==cameraLabel) cameraStatus.textContent=cameraLabel;
+      const timeLabel=weather.getTimeLabel()+' · N';
+      if (timeStatus && timeStatus.textContent!==timeLabel) timeStatus.textContent=timeLabel;
       hearts.style.setProperty('--hp',player.hp*5+'%');
       const defense=game.getArmorDefense(state.armor);
       armorMeter.hidden=!defense;
@@ -1078,7 +1278,7 @@
       flash.style.opacity=player.flash;
       const first=camera.mode==='first', hand=currentHandState();
       renderer.draw(world,camera.eye,camera.yaw,camera.pitch,locked()?player.target(world):null,cameraLiquid,animals.entities,
-        {weather,drops:drops.drops,time:state.playSeconds,mining:miningTarget,hand:first?hand:null,
+        {weather,drops:drops.drops,fallingBlocks:world.fallingBlocks,time:state.playSeconds,mining:miningTarget,hand:first?hand:null,
           playerModel:!first && camera.distance>=.65 ? {position:player.position,yaw:player.yaw,pitch:player.pitch,walkPhase:player.walkPhase,
             walkBob:player.walkBob,flash:player.flash,armor:state.armor,hand} : null});
     }
