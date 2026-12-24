@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "WebWorker"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "noImplicitThis": false,
+    "skipLibCheck": true
+  },
+  "include": ["js/types.d.ts", "js/audio.js", "js/chunk-streamer.js", "js/worker-client.js", "js/chunk-worker.js", "js/hud.js", "js/input.js",
+    "js/world.js", "js/physics.js", "js/storage.js", "js/textures.js", "js/main.js"]
+}

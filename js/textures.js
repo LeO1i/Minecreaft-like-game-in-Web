@@ -1,5 +1,5 @@
 (() => {
-  const game = window.VoxelCraft || (window.VoxelCraft = {});
+  const game = window.VoxelCraft || (window.VoxelCraft = /** @type {VoxelCraftNamespace} */ ({}));
   const ATLAS_SIZE = 256, TILE_SIZE = 16, ATLAS_COLS = 16;
   const LOCAL_BASE = 'assets/textures/';
   const CDN_BASE = game.textureCdnBase ?? '';
@@ -54,6 +54,7 @@
     });
   }
 
+  /** @param {string} path Tile path relative to the texture pack. @returns {Promise<HTMLImageElement>} */
   async function load(path) {
     if (CDN_BASE) {
       try { return await image(CDN_BASE + path, 4000); }
@@ -96,7 +97,7 @@
       const [base, overlay] = await Promise.all([
         load(source.path), source.overlay && load(source.overlay)
       ]);
-      const x = tile % ATLAS_COLS * size, y = Math.floor(tile / ATLAS_COLS) * size;
+      const x = Number(tile) % ATLAS_COLS * size, y = Math.floor(Number(tile) / ATLAS_COLS) * size;
       prepare(base, source.tint, source.cropFrame);
       ctx.clearRect(x, y, size, size);
       ctx.drawImage(scratch, x, y);

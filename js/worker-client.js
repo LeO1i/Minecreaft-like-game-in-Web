@@ -1,5 +1,6 @@
 (() => {
   class ChunkWorkerClient {
+    /** @param {{workerFactory?:()=>Worker,onMeshReady?:(chunk:ChunkData,mesh:ChunkMesh)=>void}} options */
     constructor({workerFactory,onMeshReady}={}) {
       this.enabled=false;
       this.onMeshReady=onMeshReady;
@@ -9,13 +10,16 @@
       this.jobs=new Map();
       this.synced=new Map();
       this.patches=new Map();
-      if (!workerFactory && (typeof Worker!=='function' || window.location?.protocol==='file:')) return;
+      this.fallbackReason=null;
+      if (!workerFactory && window.location?.protocol==='file:') { this.fallbackReason='file-protocol'; return; }
+      if (!workerFactory && typeof Worker!=='function') { this.fallbackReason='unsupported'; return; }
       try {
-        this.worker=workerFactory ? workerFactory() : new Worker('js/chunk-worker.js');
+        const url=window.location?.href ? new URL('js/chunk-worker.js',window.location.href).href : 'js/chunk-worker.js';
+        this.worker=workerFactory ? workerFactory() : new Worker(url);
         this.worker.onmessage=e=>this.receive(e.data);
         this.worker.onerror=this.worker.onmessageerror=()=>this.dispose();
         this.enabled=true;
-      } catch { this.dispose(); }
+      } catch { this.dispose('init-error'); }
     }
 
     isActive() { return this.enabled; }
@@ -56,6 +60,7 @@
       this.post('generate',{cx,cz,seed:world.seedText,edits,jobId:this.jobId});
     }
 
+    /** @param {ChunkData} chunk */
     queueMesh(world,chunk) {
       const {cx,cz,meshRev}=chunk, key=`${cx},${cz}`;
       if (!this.enabled || world!==this.world || this.pendingMesh.has(key)) return;
@@ -108,7 +113,8 @@
       }
     }
 
-    dispose() {
+    dispose(reason='runtime-error') {
+      this.fallbackReason=reason;
       this.enabled=false;
       this.clear();
       this.worker?.terminate?.();

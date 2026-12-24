@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 global.window=global;
-for (const name of ['math','world','items','crafting','combat','hunger','drops','weather','textures','renderer','physics','entities','storage']) {
+for (const name of ['math','world','items','crafting','combat','hunger','drops','weather','textures','renderer','physics','entities','storage','worker-client','audio','chunk-streamer','hud','input']) {
   require('../js/'+name+'.js');
 }
 const V=window.VoxelCraft;

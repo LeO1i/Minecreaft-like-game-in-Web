@@ -13,6 +13,8 @@
 body { margin: 0; overflow: hidden; }
 #game, #game-canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
 #game-canvas { display: block; }
+#game[data-state="playing"],
+#game[data-state="playing"] * { cursor: none; }
 #crosshair {
   position: absolute;
   left: 50%;
@@ -178,6 +180,43 @@ meter::-moz-meter-bar { background:var(--wear) }
 #time-status {position:absolute;top:76px;right:16px;color:#ffe2a1}
 #weather-status {position:absolute;top:16px;right:16px;text-transform:capitalize}
 #camera-status {position:absolute;top:46px;right:16px}
+#runtime-status {position:absolute;top:106px;right:16px;border-color:#ffc267aa}
+#menu-runtime,#runtime-status {color:#ffcb72}
+#mute-status {position:absolute;top:136px;right:16px}
+#runtime-status[hidden]+#mute-status {top:106px}
+#keybind-hint {position:absolute;top:16px;left:16px;max-width:calc(100% - 185px);color:inherit;text-align:left;line-height:1.5;cursor:pointer;background:#091420b8}
+#game:not([data-state="playing"]) :is(#keybind-hint,#runtime-status,#mute-status) {display:none}
+.control-heading {display:flex;align-items:baseline;gap:8px}
+.control-heading h3 {margin-right:auto}
+.control-heading button {padding:3px 7px}
+.recipe-tabs,.recipe-tools {display:flex;gap:5px;margin-bottom:6px}
+.recipe-tabs button {flex:1;padding:6px 2px}
+.recipe-tabs button[aria-pressed=true] {color:var(--leaf);border-color:var(--leaf);background:#113934}
+#picker #recipe-title {font:inherit;letter-spacing:normal;text-transform:none;color:inherit}
+.recipe-tools input,.recipe-tools select {min-width:0;background:#091420;color:inherit;border:1px solid var(--line);padding:5px;border-radius:3px}
+.recipe-tools input {flex:1}
+#recipe-list {display:grid;gap:4px;max-height:158px;overflow:auto;scrollbar-color:#415967 transparent}
+.recipe {display:flex;align-items:center;gap:7px;text-align:left;padding:6px;font-size:.74rem}
+.recipe canvas {width:26px;image-rendering:pixelated}
+.recipe small {display:block;color:#c4d4e4;margin-top:3px;font: .71rem/1.3 system-ui,sans-serif}
+.recipe strong {margin-left:auto;border-radius:4px;padding:3px 5px;background:#103d31;color:var(--leaf);font-size:.68rem}
+.recipe strong.pending {color:#ffda91; background:#46351d}
+#picker #craft-note {color:var(--leaf)}
+#picker aside {min-width:0}
+#picker .recipe {padding:6px; font-size:.76rem}
+#recipe-list {grid-template-columns:minmax(0,1fr)}
+@media (max-height:800px) {
+  #picker .menu {padding:12px}
+  #picker .pack {grid-auto-rows:min(9vw,44px)}
+  #picker .pack .slot {height:100%; aspect-ratio:auto}
+  #picker h3,#picker p,#picker aside {margin:5px 0}
+  #recipe-list {max-height:146px}
+  #picker .workbench {margin-top:6px; padding:6px 10px}
+}
+@media (max-width:580px) {
+  #picker aside {flex-basis:100%}
+  #keybind-hint {font-size:.65rem}
+}
 #air {position:absolute;bottom:100%;right:0}
 #armor {position:absolute;bottom:100%;left:0;width:calc(50% - 8px);font:min(3.5vw,17px)/1 sans-serif;background:linear-gradient(to right,#e0f4ff var(--defense),#536471 var(--defense));background-clip:text;-webkit-background-clip:text;color:transparent}
 .armor-slots {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}

@@ -22,6 +22,10 @@
   <script defer src="js/entities.js"></script>
   <script defer src="js/storage.js"></script>
   <script defer src="js/worker-client.js"></script>
+  <script defer src="js/audio.js"></script>
+  <script defer src="js/chunk-streamer.js"></script>
+  <script defer src="js/hud.js"></script>
+  <script defer src="js/input.js"></script>
   <script defer src="js/main.js"></script>
 </head>
 <body>
@@ -34,6 +38,9 @@
     <div id="weather-status" class="block-label"></div>
     <div id="camera-status" class="block-label"></div>
     <div id="time-status" class="block-label"></div>
+    <button class="block-label" id="keybind-hint" type="button"></button>
+    <div class="block-label" id="runtime-status" role="status" hidden></div>
+    <div class="block-label" id="mute-status" hidden>Muted · M</div>
     <div id="flash"></div>
     <section class="hud" aria-label="Block hotbar">
       <p id="selected-block" class="block-label" aria-live="polite"></p>
@@ -48,7 +55,22 @@
         <p id="instructions"></p>
         <div class="workbench">
           <div id="grid"></div><b>→</b><div id="output"></div>
-          <aside><strong id="recipe-title"></strong><div id="choices"></div></aside>
+          <aside>
+            <div class="recipe-tabs">
+              <button class="secondary" id="recipe-tab-craft" aria-controls="choices" aria-pressed="true"><span id="recipe-title">Quick Craft</span></button>
+              <button class="secondary" id="recipe-tab-book" aria-controls="recipe-book" aria-pressed="false">Recipe Book</button>
+            </div>
+            <div id="choices"></div>
+            <div id="recipe-book" hidden>
+              <div class="recipe-tools">
+                <input type="search" id="recipe-search" aria-label="Search recipes" placeholder="Item or ingredient">
+                <select id="recipe-filter" aria-label="Recipe category">
+                  <option>All</option><option>Tools</option><option>Armor</option><option>Blocks</option><option>Materials</option><option>Smelting</option>
+                </select>
+              </div>
+              <div id="recipe-list"></div>
+            </div>
+          </aside>
         </div>
         <p id="craft-note" role="status"></p>
         <h3>Armor</h3><div id="armor-slots" class="armor-slots"></div>
@@ -68,6 +90,7 @@
           <span id="engine">Opening…</span>
           <span id="state-edits">0 edits</span>
           <span id="state-saved">Not saved</span>
+          <span id="menu-runtime" hidden></span>
         </div>
         <button id="play" type="button" disabled>Click to play</button>
         <div class="actions">
@@ -82,7 +105,7 @@
           </div>
         </form>
         <p id="status" role="status" hidden></p>
-        <h3>Controls</h3>
+        <div class="control-heading"><h3>Controls</h3><button id="toggle-hint" class="secondary">Hide hint</button><button id="toggle-mute" class="secondary">Mute</button></div>
         <dl class="controls">
           <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
           <div><dt><kbd>Space</kbd></dt><dd>Jump / swim up</dd></div>
@@ -93,6 +116,7 @@
           <div><dt><kbd>Shift</kbd> / <kbd>T</kbd></dt><dd>Sprint / cycle weather</dd></div>
           <div><dt><kbd>F5</kbd> / <kbd>V</kbd></dt><dd>Cycle camera view</dd></div>
           <div><dt><kbd>N</kbd></dt><dd>Cycle time of day</dd></div>
+          <div><dt><kbd>M</kbd> / <kbd>H</kbd></dt><dd>Mute / toggle controls hint</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Pause</dd></div>
         </dl>
         </div>

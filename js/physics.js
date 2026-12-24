@@ -1,7 +1,9 @@
 (() => {
   const game = window.VoxelCraft;
   const { AIR, WATER, LAVA, direction } = game;
-  function liquidAt(world,[x,y,z]) {
+  /** @param {number[]} position */
+  function liquidAt(world,position) {
+    const [x,y,z]=position;
     const cell=[Math.floor(x),Math.floor(y),Math.floor(z)], id=world.getBlock(...cell);
     return game.blocks[id].liquid && y-cell[1]<(world.fluidHeight?.(...cell)??1) ? id : AIR;
   }
@@ -58,6 +60,7 @@
   const CAMERA_MODES=Object.freeze(['first','third-back','third-front']);
   const THIRD_PERSON_DISTANCE=4;
   const raycastSolid=(world,origin,ray,reach)=>raycast(world,origin,ray,reach,true);
+  /** @returns {CameraState} */
   function computeCamera(world,player,mode=player?.cameraMode??'first',maxDistance=THIRD_PERSON_DISTANCE) {
     const {yaw,pitch}=player, origin=player.eye();
     if (!CAMERA_MODES.includes(mode)) mode='first';
@@ -210,6 +213,7 @@
       return raycast(world, this.eye(), direction(this.yaw, this.pitch));
     }
 
+    /** @param {Set<string>} keys Held keyboard codes. @param {number} dt Seconds. */
     update(world, keys, dt) {
       this.accumulator += Math.min(dt, 0.05);
       while (this.hp && this.accumulator >= STEP) {

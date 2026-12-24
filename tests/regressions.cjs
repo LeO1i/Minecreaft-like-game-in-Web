@@ -4,7 +4,7 @@ const { test } = require('node:test');
 global.window = global;
 for (const module of ['math','world','items','crafting','combat','hunger','drops','weather','textures','renderer','physics']) require('../js/'+module+'.js');
 const initSqlJs = require('../vendor/sql-wasm.js');
-for (const module of ['entities','storage']) require('../js/' + module + '.js');
+for (const module of ['entities','storage','worker-client','audio','chunk-streamer','hud','input']) require('../js/' + module + '.js');
 const V = window.VoxelCraft;
 
 test('negative grid coordinates, camera matrices and frustum culling', () => {

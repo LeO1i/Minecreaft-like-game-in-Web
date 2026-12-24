@@ -58,6 +58,7 @@
 
   function sanitizeEdits(raw, shift = 0) {
     const limit = shift ? LEGACY_MAX_INDEX : MAX_INDEX;
+    /** @type {WorldSnapshot['edits']} */
     const clean = {};
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
     for (const [chunkKey, pairs] of Object.entries(raw)) {
@@ -240,6 +241,7 @@
       }
     }
 
+    /** @returns {WorldListEntry[]} */
     listWorlds() {
       const backend=this.backend, worlds=[];
       if (!backend) return worlds;
@@ -255,7 +257,7 @@
         for (const key of keys) {
           if (typeof key!=='string' || !key.startsWith(WORLD_PREFIX)) continue;
           const record=this.record(key.slice(WORLD_PREFIX.length));
-          if (!record?.savedAt) continue;
+          if (!record?.savedAt || !('seed' in record)) continue;
           const {seed,savedAt,playSeconds,edits}=record;
           worlds.push({seed,savedAt,playSeconds,editCount:Object.values(edits).reduce((n,a)=>n+a.length,0)});
         }
@@ -267,6 +269,7 @@
       return revision(this.record(seed));
     }
 
+    /** @param {WorldSnapshot} snapshot @param {{expectedRevision?:number}} options */
     importSnapshot(snapshot, {expectedRevision} = {}) {
       const clean=validateImport(snapshot);
       if (!clean) return {ok:false,reason:'invalid'};
@@ -301,6 +304,7 @@
       }
     }
 
+    /** @returns {WorldRecord|null} */
     record(seed) {
       if (!this.backend) return null;
       try {
@@ -425,7 +429,10 @@
       return new SqliteStorage(db, undefined, this.legacy);
     }
 
+    /** @param {(bytes:Uint8Array)=>Promise<void>} write */
     constructor(db,write=async()=>{},legacy=new GameStorage()) {
+      /** @type {IDBDatabase} */
+      this.backend=null;
       this.db=db;
       this.write=write;
       this.legacy=legacy;
@@ -458,7 +465,9 @@
 
     commit(mutate) {
       const operation = this.pending.then(async () => {
-        let staged, result;
+        /** @type {SqliteStorage} */
+        let staged;
+        let result;
         try {
           await this.transact(bytes => {
             staged = this.openCopy(bytes);
@@ -486,6 +495,7 @@
         return true;
       } catch { return false; }
     }
+    /** @returns {WorldRecord|null} */
     record(seed){
       const row=this.rows('SELECT * FROM worlds WHERE seed=?',seed)[0];
       const deletedAt = Number(this.rows('SELECT value FROM meta WHERE key=?','deleted:'+seed)[0]?.[0]);
@@ -518,6 +528,7 @@
       return Math.abs(this.revision(seed));
     }
 
+    /** @returns {WorldListEntry[]} */
     listWorlds() {
       const worlds=new Map();
       const rows=this.db.exec(`SELECT w.seed,w.saved_at,w.play_seconds,
@@ -602,6 +613,7 @@
       } catch { return false; }
     }
 
+    /** @param {WorldSnapshot} snapshot @param {{expectedRevision?:number}} options */
     async importSnapshot(snapshot, {expectedRevision} = {}) {
       const clean=validateImport(snapshot);
       if (!clean) return {ok:false,reason:'invalid'};
@@ -626,8 +638,14 @@
   }
 
   class GameState {
+    /** @param {{seed?:string, selected?:number, playSeconds?:number, savedAt?:number, restored?:boolean}} options */
     constructor({ seed, selected = 1, playSeconds = 0, savedAt = null, restored = false } = {}) {
+      /** @type {typeof PHASES[keyof typeof PHASES]} */
       this.phase = PHASES.MENU;
+      /** @type {WorldSnapshot['inventory']} */
+      this.inventory=undefined;
+      /** @type {WorldSnapshot['armor']} */
+      this.armor=undefined;
       this.seed = normalizeSeed(seed);
       this.selected = selected;
       this.hotbar=[...game.DEFAULT_HOTBAR];
@@ -680,6 +698,7 @@
       }
     }
 
+    /** @returns {WorldSnapshot} */
     snapshot(world, player, animals, weather, drops) {
       return {
         version: VERSION,

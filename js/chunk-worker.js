@@ -1,7 +1,8 @@
 (() => {
+  /** @param {VoxelCraftNamespace} game */
   function createChunkWorkerHandler(game) {
     let world, revision;
-    return msg=>{
+    return /** @param {ChunkJob} msg */ msg=>{
       const {type,worldRev,seed,cx,cz,jobId,meshRev}=msg;
       const key=`${cx},${cz}`;
       if (worldRev<revision) return;

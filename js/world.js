@@ -5,6 +5,7 @@
   const WATER_LEVEL = 62;
   const GRAVITY_DELAY = .08, FALLING_GRAVITY = 20, FALLING_MAX_SPEED = 32, MAX_FALLING_BLOCKS = 256;
   const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, WOOD = 4, LEAVES = 5, SAND = 6, WATER = 7;
+  /** @type {BlockDef[]} */
   const blocks = [
     { name: 'Air', solid: false },
     { name: 'Grass', solid: true, top: 0, side: 1, bottom: 2 },
@@ -182,7 +183,10 @@
     constructor(seed) {
       this.seedText = String(seed);
       this.seed = hashSeed(this.seedText);
+      /** @type {Map<string, ChunkData>} */
       this.chunks = new Map();
+      /** @type {((cx:number, cz:number, index:number, block:number, level:number)=>void)|null} */
+      this.onChunkMutated = null;
       this.edits = new Map();
       this.gravityQueue = new Map();
       this.fallingBlocks = [];
@@ -210,16 +214,17 @@
       for (let x=-1;x<=1;x++) for (let z=-1;z<=1;z++) if (x || z) this.dirty(cx+x,cz+z);
     }
 
+    /** @param {number} cx @param {number} cz @returns {ChunkData} */
     load(cx, cz) {
       const existing = this.chunkAt(cx, cz);
       if (existing) return existing;
       return this.attachChunk(cx,cz,this.generateChunkData(cx,cz));
     }
 
+    /** @param {Uint8Array} data Generated block IDs. @returns {ChunkData} */
     attachChunk(cx,cz,data) {
       for (const [i,[block]] of this.edits.get(key(cx,cz)) || []) data[i]=block;
-      const chunk={cx,cz,data,fluid:new Uint8Array(data.length),meshRev:0,mesh:null};
-      chunk.maxY=highestLayer(chunk.data);
+      const chunk={cx,cz,data,fluid:new Uint8Array(data.length),dirty:true,meshRev:0,mesh:null,maxY:highestLayer(data)};
       this.chunks.set(key(cx, cz), chunk);
       this.dirty(cx,cz);
       this.restoreFluid(chunk);
@@ -404,7 +409,7 @@
             if (next) writes.push([...p,...next]);
           }
           q.cells.clear();
-          for (const write of writes) this.setBlock(...write);
+          for (const [x,y,z,id,level] of writes) this.setBlock(x,y,z,id,level);
         }
       }
     }
@@ -473,6 +478,7 @@
       }
     }
 
+    /** @param {number} x @param {number} y @param {number} z @param {number} block @param {number} level */
     setBlock(x, y, z, block, level=0) {
       if (!validLevel(block,level)) return false;
       if (y <= MIN_Y || y > MAX_Y || !blocks[block]) return false;
