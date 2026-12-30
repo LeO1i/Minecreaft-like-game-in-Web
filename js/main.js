@@ -51,7 +51,7 @@
     remove:deleteWorld});
   function renderStateUI() { render(state,world,transitioning); }
   const hud=game.createHudController({window,document,audio,scheduleSave,stopMining:()=>input.stopMining(),
-    onClose(){invalidateWorlds(); overlay.hidden=false; play.click();}});
+    onClose(){invalidateWorlds(); overlay.hidden=false; input.requestLock(true);}});
   const markUrgentEdit=(x,z)=>streamer.markUrgentEdit(world,x,z);
   const input=game.createInputController({window,document,canvas,play,overlay,crosshair,picker,hud,audio,
     clearResetArm,clearSeedDiscard,showStatus,saveNow,scheduleSave,invalidateWorlds,markUrgentEdit});

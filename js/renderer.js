@@ -384,7 +384,7 @@
   }
 
   function computeHandPose({heldId,isBlock,isTool,walkPhase=0,walkBob=0,time=0,
-    action='idle',actionProgress=0,minePhase=0,equipProgress=1}) {
+    action='idle',actionProgress=0,minePhase=0,bowDraw=0,equipProgress=1}) {
     const sway=walkBob*Math.sin(walkPhase), equipDip=(1-equipProgress)*(1-equipProgress);
     const empty=!heldId && !isBlock && !isTool;
     let x=(empty ? .52 : isTool ? .56 : .43)+.042*sway;
@@ -428,11 +428,18 @@
       const lift=Math.sin(Math.PI*progress);
       x-=.41*lift; y+=(.07+.025*Math.sin(10*Math.PI*progress))*lift;
       z+=.29*lift; rotZ+=.62*lift;
+    } else if (action==='bow') {
+      const draw=Math.max(0,Math.min(1,bowDraw));
+      const tremor=draw>=.92 ? Math.sin(time*48)*.004 : 0;
+      x-=.16*draw+tremor; y+=.08*draw+tremor; z+=.14*draw;
+      rotX+=.06*draw; rotY+=.12*draw;
+    } else if (action==='bow_release') {
+      z-=.11*s; rotX+=.22*s; y+=.04*s;
     }
     return {x,y,z,rotX,rotY,rotZ,scale:1};
   }
 
-  function buildHandVertices(hand,pose=computeHandPose(hand),edges=[]) {
+  function buildHandVertices(hand,pose=computeHandPose(hand),edges=[],colorToTile=null) {
     const vertices=[];
     const {rotX,rotY,rotZ,scale}=pose;
     const cx=Math.cos(rotX),sx=Math.sin(rotX),cy=Math.cos(rotY),sy=Math.sin(rotY),cz=Math.cos(rotZ),sz=Math.sin(rotZ);
@@ -451,6 +458,12 @@
     if (!heldId) {
       arm(-.36,.06,.21,SKIN);
       arm(.06,.36,.21,SLEEVE);
+      return vertices;
+    }
+    const itemKey=colorToTile && !isBlock ? game.getItemDef?.(heldId)?.key : null;
+    if (itemKey && game.CreatureModels?.buildToolVertices?.(itemKey,vertex,{
+      colorToTile,atlasSize:ATLAS,bowDraw:hand.bowDraw??0,hideArrow:hand.action==='bow_release'
+    })) {
       return vertices;
     }
     const icon=game.Textures.getTileForItem(heldId);
@@ -1022,7 +1035,19 @@
         const margin=hand.heldId ? .48 : 0;
         pose.x*=Math.min(1,Math.max(0,(aspect-margin)/(1.3-margin)));
       }
-      const vertices=buildHandVertices(hand,pose,edges);
+      let dirty=false;
+      const colorToTile=hex=>{
+        const color=hex.toLowerCase(),existing=palette.indexOf(color);
+        if (existing!==-1) return existing;
+        if (palette.length>=255) return GREEN+2;
+        const index=palette.push(color)-1,ctx=this.atlas.getContext('2d');
+        ctx.fillStyle=color;
+        ctx.fillRect(index,ATLAS-1,1,1);
+        dirty=true;
+        return index;
+      };
+      const vertices=buildHandVertices(hand,pose,edges,colorToTile);
+      if (dirty) this.refreshAtlas();
       const translucent=hand.isBlock && blocks[hand.heldId]?.translucent;
       if (translucent) {
         // Draw the opaque arm behind the glass before blending its faces.

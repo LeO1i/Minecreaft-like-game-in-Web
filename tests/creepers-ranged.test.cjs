@@ -30,7 +30,12 @@ function controls({world,animals,player}) {
     audio:{unlock(){},playBow:()=>calls.push('bow')},hud:{changed:()=>calls.push('changed')},
     markUrgentEdit:(x,z)=>calls.push([x,z])});
   input.bind({state,world,animals,player,handState,drops:{spawn:(...args)=>calls.push(args)}});
-  return {state,calls,input,handState,use:()=>document.mousedown({button:2,preventDefault(){}})};
+  const use=(hold=0)=>{
+    document.mousedown({button:2,preventDefault(){}});
+    if (hold>0) input.updateHand(hold);
+    document.mouseup({button:2,preventDefault(){}});
+  };
+  return {state,calls,input,handState,use};
 }
 
 test('fuse starts once, pauses in the buffer zone, cools on retreat or occlusion and restarts',()=>{
@@ -145,16 +150,18 @@ test('bow and four arrows use shaped table recipes and separate icon tiles',()=>
   assert.deepEqual([I.BOW,I.ARROW].map(V.Textures.getTileForItem),[125,126]);
 });
 
-test('right click spends one arrow and durability per shot, respecting cooldown and empty inventory',()=>{
+test('right click draws and releases one arrow and durability per shot, scaling with charge and respecting cooldown',()=>{
   const a=arena(),{state,calls,use,handState}=controls(a),{player,animals}=a;
-  player.pitch=0;use();use();
+  player.pitch=0;use(.75);
+  assert.equal(handState.action,'bow_release');assert.equal(player.attackCooldown,.35);
+  use(.75);
   assert.equal(animals.arrows.length,1);assert.deepEqual(calls,['bow','changed']);
   const shot=animals.arrows[0];assert.deepEqual([shot.x,shot.y,shot.z],player.eye());
-  assert.equal(shot.vz,-28);assert.equal(shot.damage,7);assert.equal(shot.owner,'player');
-  assert.equal(handState.action,'attack');assert.equal(player.attackCooldown,.4);
+  assert.equal(shot.vz,-36);assert.equal(shot.damage,9.1);assert.equal(shot.owner,'player');
   assert.deepEqual(state.inventory,[stack(I.BOW,1,383),null,stack(I.ARROW)]);
-  player.attackCooldown=0;use();player.attackCooldown=0;use();
+  player.attackCooldown=0;use(0);player.attackCooldown=0;use(.5);
   assert.equal(animals.arrows.length,2);assert.equal(player.attackCooldown,0);
+  assert.ok(Math.abs(animals.arrows[1].vz)<Math.abs(shot.vz));
   assert.deepEqual(state.inventory,[stack(I.BOW,1,382),null,null]);
 });
 
