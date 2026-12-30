@@ -267,3 +267,21 @@ test('HUD and menu explain sync, local and session-only modes and clear on recov
     }
   }
 });
+
+test('Escape resumes gameplay from the pause menu without resuming from title or immediately on pause',()=>{
+  const {get,key,state,document}=ui();
+  let clicks=0;
+  const play=get('play');
+  play.click=()=>{clicks++;};
+  get('overlay').hidden=false;
+  document.pointerLockElement=null;
+  state.setPhase(V.PHASES.MENU);
+  key('Escape');
+  assert.equal(clicks,0);
+  state.setPhase(V.PHASES.PAUSED);
+  key('Escape');
+  assert.equal(clicks,1);
+  play.disabled=true;
+  key('Escape');
+  assert.equal(clicks,1);
+});

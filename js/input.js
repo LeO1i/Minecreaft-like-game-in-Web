@@ -5,7 +5,7 @@
     const {PHASES,clamp,AIR,blocks,overlapsBlock,ITEMS:I,getItemDef,consumeFromSlots}=game;
     const {openPicker,closePicker,positionCursor,select,changed}=hud;
     let state,world,animals,player,weather,drops,handState;
-    let holding=false,mineKey='',progress=0,cooldown=1,miningTarget=null;
+    let holding=false,mineKey='',progress=0,cooldown=1,miningTarget=null,pausedAt=0;
     const keys = new Set();
     const gameKeys = new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft','ShiftRight','ControlLeft','ControlRight']);
     const creative=()=>player.gameMode==='creative';
@@ -86,6 +86,7 @@
         audio.resume();
         state.setPhase(PHASES.PLAYING);
       } else if (state.phase === PHASES.PLAYING) {
+        pausedAt = Date.now();
         state.setPhase(PHASES.PAUSED);
         saveNow(false);
         play.focus();
@@ -123,6 +124,12 @@
       if (!picker.hidden) {
         if (event.repeat || ([byId('recipe-search'),byId('creative-search')].includes(event.target) && event.code!=='Escape')) return;
         if (event.code==='KeyE' || event.code==='Escape') closePicker();
+        return;
+      }
+      if (event.code==='Escape' && !event.repeat && !locked() && state.phase===PHASES.PAUSED
+        && !overlay.hidden && !play.disabled && Date.now()-pausedAt>=150) {
+        event.preventDefault();
+        play.click();
         return;
       }
       if (!locked() || state.phase!==PHASES.PLAYING) return;
