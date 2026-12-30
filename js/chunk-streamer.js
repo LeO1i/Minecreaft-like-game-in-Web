@@ -40,6 +40,7 @@
     }
     disposeLoadedChunks(world,renderer) {
       if (!world) return;
+      world.onChunkMutated=null;
       for (const chunk of world.chunks.values()) renderer.dispose(chunk);
       this.centerX = undefined;
       this.centerZ = undefined;

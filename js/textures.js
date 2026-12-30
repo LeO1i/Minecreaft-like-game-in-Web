@@ -33,7 +33,9 @@
   });
 
   // Inventory icons can be requested before world.js registers the block faces.
-  const blockTops = [undefined, 0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 26,29,30,31,32];
+  const blockTops = [undefined, 0, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 26,29,30,31,32,33,34,37];
+  blockTops.push(39,40,41,42,43,44,45,47,48,49);
+  for (let i=0;i<10;i++) ITEM_TILE_BY_ID[176+i]=122+i;
   for (let i=0;i<4;i++) ITEM_TILE_BY_ID[109+i]=98+i;
   for (let i=0;i<20;i++) ITEM_TILE_BY_ID[156+i]=102+i;
   function getTileForItem(id) {

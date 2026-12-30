@@ -115,6 +115,28 @@
       this.burst('sine',75,155,.09,.1);
     }
     playSwing() { this.burst('bandpass',1900,300,.18,.12); }
+    playBow() {
+      this.burst('sine',410,105,.16,.12);
+      this.burst('bandpass',4200,850,.21,.2);
+    }
+    playFuse() { this.burst('bandpass',2800,7600,1.5,.32); }
+    playPortal() {
+      this.burst('bandpass',180,2400,1.1,.32);
+      this.burst('sine',85,410,.85,.13);
+    }
+    playFireball() { this.burst('bandpass',3200,190,.42,.45); }
+    playTeleport() {
+      this.burst('sine',1300,110,.16,.12);
+      this.burst('bandpass',340,4100,.22,.26,.08);
+    }
+    playDragon() {
+      this.burst('lowpass',1500,70,1.9,.85);
+      this.burst('sine',154,34,1.6,.32,.12);
+    }
+    playExplosion() {
+      this.burst('lowpass',3500,65,.8,.95);
+      this.burst('sine',130,32,.45,.43);
+    }
     playHit(critical=false) {
       this.burst('lowpass',2400,90,.16,.42);
       this.burst('sine',165,50,.11,.18);

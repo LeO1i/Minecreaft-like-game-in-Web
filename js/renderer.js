@@ -20,6 +20,7 @@
   for (const material in armorColors) armorColors[material]=palette.push(armorColors[material])-1;
   const FIRE=palette.push('#ff6a00','#ffd43b')-2;
   const SUN=palette.push('#fff8c8','#ffcf5c','#dbe6ff')-3;
+  const GREEN=palette.push('#6fc641','#358c46','#ffffff')-3;
   const AO_CURVE=Object.freeze([.52,.72,.86,1]);
   const vertexAO=(a,b,c)=>a && b ? 0 : 3-a-b-c;
   const VERTEX_FLOATS = 6;
@@ -37,7 +38,7 @@
   }
 
   function blockTile(id,tile,nz) {
-    return nz===1 && (id===game.CRAFTING_TABLE || id===game.FURNACE) ? blocks[id].side+1 : blocks[id][tile];
+    return nz===1 && (id===game.CRAFTING_TABLE || id===game.FURNACE || id===game.CHEST) ? blocks[id].side+1 : blocks[id][tile];
   }
 
   function tileUV(tileId) {
@@ -58,6 +59,43 @@
     return vertices;
   }
 
+  // A one-cell border lets faces sample the space just outside the block, even at seams.
+  function meshLighting(arrays,opaqueAt,maxY) {
+    const width=SIZE+2, area=width*width, radius=game.LIGHT_RADIUS;
+    const sky=new Int16Array(area).fill(-1), light=new Uint8Array(area*HEIGHT);
+    for (let z=-1;z<=SIZE;z++) for (let x=-1;x<=SIZE;x++) {
+      let y=x>=0 && x<SIZE && z>=0 && z<SIZE ? maxY : HEIGHT-1;
+      while (y>=0 && !opaqueAt(x,y,z)) y--;
+      sky[(z+1)*width+x+1]=y;
+    }
+    // Search packed arrays once per source type instead of scanning a radius per face.
+    arrays.forEach((data,n)=>{
+      if (!data) return;
+      const ox=(n%3-1)*SIZE+1, oz=(Math.floor(n/3)-1)*SIZE+1;
+      blocks.forEach((block,id)=>{
+        if (!block.emissive) return;
+        for (let i=data.indexOf(id);i>=0;i=data.indexOf(id,i+1)) {
+          const sx=ox+i%SIZE, sz=oz+Math.floor(i/SIZE)%SIZE, sy=Math.floor(i/(SIZE*SIZE));
+          for (let z=Math.max(0,sz-radius);z<=Math.min(width-1,sz+radius);z++) {
+            const span=radius-Math.abs(z-sz);
+            for (let x=Math.max(0,sx-span);x<=Math.min(width-1,sx+span);x++) {
+              const reach=span-Math.abs(x-sx);
+              for (let y=Math.max(0,sy-reach);y<=Math.min(HEIGHT-1,sy+reach);y++) {
+                const j=y*area+z*width+x;
+                light[j]=Math.max(light[j],reach+1-Math.abs(y-sy));
+              }
+            }
+          }
+        }
+      });
+    });
+    return (x,y,z,ny)=>{
+      const col=(z+1)*width+x+1;
+      // The underside of a lone sky-exposed block keeps its directional shading.
+      return y+(ny<0?1:0)>=sky[col] ? 1 : .48+.52*light[y*area+col]/(radius+1);
+    };
+  }
+
   function buildMesh(world, chunk) {
     const opaque = [], water = [];
     const solidVertices=[], liquidVertices=[], solidIndices=[], liquidIndices=[];
@@ -75,7 +113,7 @@
     const [,nzm,,nxm,,nxp,,nzp]=arrays;
     const region=(x,z)=>4+(x<0?-1:x>=SIZE?1:0)+(z<0?-3:z>=SIZE?3:0);
     const index=(x,y,z)=>y*layer+(z & (SIZE-1))*SIZE+(x & (SIZE-1));
-    const solid=blocks.map(b=>b.solid && !b.translucent);
+    const solid=blocks.map(b=>b.solid && !b.translucent && !b.bed);
     function opaqueAt(x,y,z) {
       if (y<0 || y>=HEIGHT) return 0;
       return solid[arrays[region(x,z)]?.[index(x,y,z)]] ? 1 : 0;
@@ -88,6 +126,7 @@
     const neighbors=new Uint8Array(6); // Same order as FACES.
     // Bulk data edits can bypass setBlock; refresh the upper bound before meshing.
     chunk.maxY=game.highestLayer(data);
+    const brightness=meshLighting(arrays,opaqueAt,chunk.maxY);
     const words=new Uint32Array(data.buffer,data.byteOffset,data.length/4);
     for (let ly = 0; ly <= chunk.maxY; ly++) {
       const y=MIN_Y+ly, start=ly*layer;
@@ -108,7 +147,8 @@
           neighbors[0]=xp; neighbors[1]=xm; neighbors[2]=yp; neighbors[3]=ym; neighbors[4]=zp; neighbors[5]=zm;
           const wx = x0 + x, wz = z0 + z;
           const liquid = blocks[id].translucent;
-          const height=blocks[id].liquid ? fluidHeight(x,ly,z,id) : 1;
+          const torch=blocks[id].torch;
+          const height=torch ? .625 : blocks[id].bed ? game.BED_HEIGHT : blocks[id].liquid ? fluidHeight(x,ly,z,id) : 1;
           const indices=liquid ? liquidIndices : solidIndices;
           const shaded=!liquid && !blocks[id].emissive;
           const vertices = liquid ? liquidVertices : solidVertices;
@@ -116,9 +156,9 @@
             const { normal: [nx, ny, nz], points, tile, shade }=FACES[f];
             if (y + ny < MIN_Y) continue;
             const neighbor=neighbors[f];
-            if (solid[neighbor] && !(ny===1 && height<1)) continue;
+            if (!torch && solid[neighbor] && !(ny===1 && height<1)) continue;
             let base=0;
-            if (neighbor===id) {
+            if (!torch && neighbor===id && !(blocks[id].bed && ny)) {
               if (!blocks[id].liquid || ny) continue;
               base=fluidHeight(x+nx,ly,z+nz,id);
               if (base>=height) continue;
@@ -126,6 +166,7 @@
             const uv=tileUV(blockTile(id,tile,nz));
             const firstVertex=vertices.length/VERTEX_FLOATS;
             const ax=x+nx, ay=ly+ny, az=z+nz;
+            const intensity=blocks[id].emissive ? 1 : shade*brightness(ax,ay,az,ny);
             for (let i = 0; i < 4; i++) {
               const [px, py, pz] = points[i];
               if (shaded) {
@@ -134,7 +175,8 @@
                 ao[i]=vertexAO(opaqueAt(ax+dx,ay+(nx?dy:0),az),
                   opaqueAt(ax,ay+(nz?dy:0),az+dz),opaqueAt(ax+dx,ay+dy,az+dz));
               } else ao[i]=3;
-              vertices.push(wx+px,y+(py?height:base),wz+pz,...uv[i],blocks[id].emissive?1:shade*AO_CURVE[ao[i]]);
+              const vx=torch ? .5+(px-.5)*.125 : px, vz=torch ? .5+(pz-.5)*.125 : pz;
+              vertices.push(wx+vx,y+(py?height:base),wz+vz,...uv[i],intensity*AO_CURVE[ao[i]]);
             }
             const a=firstVertex;
             if (ao[0]+ao[2]<ao[1]+ao[3]) indices.push(a,a+1,a+3,a+1,a+2,a+3);
@@ -190,6 +232,17 @@
     for (const color of ['#d9784a','#bac5cb','#efb525','#23cfc7']) {
       for (const shape of armor) icons.push([color,shape]);
     }
+    for (const fill of ['#454c58','#2782eb','#ff730d']) {
+      icons.push(['#a9b5c1','.#####./#+++++#/#######/.#####./.#####./.#####./..###..',fill]);
+    }
+    icons.push(['#bc7435','....##./..##.+./.#...+./#....+./.#...+./..##.+./....##.'],
+      ['#bd8049','....+++/.....++/....#.+/...#.../..#..../++...../++.....']);
+    icons.push(
+      ['#8794a0','..####./.#....#/#....+#/#...++./#..++../.##++../....+..','#ffad32'],
+      ['#ef8424','.....+#/....+##/...+##./..+##../.+##.../+##..../##.....','#ffdc38'],
+      ['#fd7d10','...+.../.#..+#./..+#.../.##+#+./.#+###./##+#+##/..###..','#ffde38'],
+      ['#14625e','..###../.++###./#+#####/#######/#######/.#####./..###..','#59e2bf'],
+      ['#9bca57','..###../.#####./##+++##/##+++##/##+++##/.#####./..###..','#124340']);
     icons.forEach(([color,shape,accent='#fff3d9'],i)=>{
       const tile=64+i;
       shape.split('/').forEach((row,y)=>{
@@ -213,7 +266,10 @@
       [218,53,9],[104,111,109],[185,132,76],[168,71,51],[173,227,249],[64,65,66],
       [37,35,36],[211,166,132],[255,202,41],[43,234,222],[35,21,57],[144,133,129],[233,246,255],[255,212,91],
       [177,116,59],[136,88,52],[160,103,56],[120,123,122],[95,94,99],[137,134,131],
-      [228,127,71],[29,74,184],[226,31,39],[20,207,111]
+      [228,127,71],[29,74,184],[226,31,39],[20,207,111],[144,87,40],
+      [194,126,49],[182,112,41],[182,112,41],[192,35,40],[174,30,34],
+      [121,51,51],[74,33,43],[103,77,62],[138,40,207],[222,224,165],[173,121,173],
+      [47,105,94],[208,203,147],[10,9,30],[218,78,188],[33,21,45]
     ];
     for (let tile = 0; tile < colors.length; tile++) {
       for (let y = 0; y < TILE; y++) {
@@ -239,9 +295,20 @@
           if (tile===21) tone*=.4;
           if (tile===22 && random<12) color=[168,92,29];
           if (tile===23 && (!(x%5) || !(y%5))) tone-=70;
+          if (tile>=34 && tile<=36) {
+            if (x<2 || x>13 || y<2 || y>13 || (tile!==34 && y===5)) color=[85,48,22];
+            else if (y%4===0) tone-=16;
+            if (tile===36 && x>=7 && x<=8 && y>=4 && y<=8) color=[205,213,222];
+          }
+          if (tile===37 && y<5 && x>0 && x<15) color=[236,233,225];
+          if (tile===38 && y>=9) color=y===9 ? [89,51,27] : colors[11];
           if ((tile===24 || tile===25) && (x<2 || x>13 || y<3 || y>13)) tone-=54;
           if (tile>=26 && tile<=28 && (x===0 || y===0 || x===15 || y===15)) tone-=35;
-          if (tile>=29) {
+          if (tile===33) {
+            if (y<5) color=y<2 ? [255,248,148] : [255,149,24];
+            else tone+=x<5 ? 30 : x>11 ? -35 : 0;
+          }
+          if (tile>=29 && tile<=32) {
             const fleck=((x>>1)*7+(y>>1)*11+tile)%13;
             if (fleck>2) color=colors[3];
             else {
@@ -250,6 +317,17 @@
             }
           }
           if (tile===28 && x>2 && x<13 && (y===4 || (y>7 && y<14))) color=[31,29,27];
+          if (tile===39) tone*=2.3;
+          if (tile===40 && (! (y%4) || (x+4*Math.floor(y/4))%8===0)) tone-=27;
+          if (tile===41 && (x%8===2 || x%8===5) && y%8<3) tone-=46;
+          if (tile===42) { tone+=44*Math.sin(x*.8+Math.cos(y*.8)*2); ctx.globalAlpha=.74; }
+          if (tile===43 && random<5) tone-=24;
+          if (tile===44 && (!x || !y || x===15 || y===15)) tone-=38;
+          if (tile===45 && Math.max(Math.abs(x-7.5),Math.abs(y-7.5))<4) color=[14,32,29];
+          if (tile===46 && y<5) color=colors[45];
+          if (tile===47) { if (!random) color=[94,240,215]; ctx.globalAlpha=.89; }
+          if (tile===48 && Math.abs(x-7.5)+Math.abs(y-7.5)<6) color=[255,218,243];
+          if (tile===49 && random<4) color=[108,44,148];
           ctx.fillStyle = 'rgb(' + color.map(channel => Math.round(channel + tone)).join(',') + ')';
           ctx.fillRect((tile % COLS) * TILE + x, Math.floor(tile / COLS) * TILE + y, 1, 1);
           ctx.globalAlpha=1;
@@ -499,7 +577,7 @@
     void main() {
       vec4 tex = texture2D(uAtlas, vUV);
       if (tex.a < 0.01) discard;
-      vec3 color = tex.rgb * vShade * uLight;
+      vec3 color = tex.rgb * (vShade < 0.0 ? -vShade : vShade * uLight);
       float fog = smoothstep(uFog.x, uFog.y, length(vFromEye));
       gl_FragColor = vec4(mix(color, uSky, fog), uAlpha * tex.a);
     }`;
@@ -708,16 +786,51 @@
 
     drawFallingBlocks(fallingBlocks) { this.drawDynamic(buildFallingBlockVertices(fallingBlocks)); }
 
-    drawAnimals(animals,time=0) {
-      if (!animals.length) return;
+    drawAnimals(animals,time=0,arrows=[]) {
+      if (!animals.length && !arrows.length) return;
       const vertices=[];
+      let dirty=false;
+      const colorToTile=hex=>{
+        const color=hex.toLowerCase(),existing=palette.indexOf(color);
+        if (existing!==-1) return existing;
+        if (palette.length>=255) return GREEN+2;
+        const index=palette.push(color)-1,ctx=this.atlas.getContext('2d');
+        ctx.fillStyle=color;
+        ctx.fillRect(index,ATLAS-1,1,1);
+        dirty=true;
+        return index;
+      };
+      for (const a of arrows) {
+        if (a.kind && a.kind!=='arrow') {
+          const dragon=a.kind==='dragon_fireball',size=a.kind==='fireball'?.32:.6;
+          const hot=dragon?colorToTile('#ff65ed'):FIRE+1,cool=dragon?colorToTile('#a12cff'):FIRE;
+          for (const face of FACES) for (const [i,j,k] of face.points) {
+            vertices.push(a.x+(i-.5)*size,a.y+(j-.5)*size,a.z+(k-.5)*size,
+              ((face.shade>.8?hot:cool)+.5)/ATLAS,1-.5/ATLAS,-1.15);
+          }
+          continue;
+        }
+        const yaw=Math.atan2(a.vx,a.vz),pitch=Math.atan2(a.vy,Math.hypot(a.vx,a.vz));
+        const c=Math.cos(yaw),s=Math.sin(yaw),up=Math.sin(pitch),forward=Math.cos(pitch);
+        const shaft=(start,length,width,color)=>{
+          for (const face of FACES) for (const [i,j,k] of face.points) {
+            const x=(i-.5)*width,y=(j-.5)*width,z=start+k*length,d=z*forward-y*up;
+            vertices.push(a.x+x*c+d*s,a.y+y*forward+z*up,a.z-x*s+d*c,(color+.5)/ATLAS,1-.5/ATLAS,face.shade);
+          }
+        };
+        shaft(-.72,.62,.038,0);
+        shaft(-.1,.1,.08,6);
+        shaft(-.78,.14,.09,1);
+      }
       for (const e of animals) {
-        const h=game.species[e.species].height, c=Math.cos(e.yaw),s=Math.sin(e.yaw);
+        const fuse=e.fuse ? e.fuse/game.species[e.species].fuseTime : 0;
+        const flash=fuse && Math.sin(fuse*32)>0;
+        const h=game.species[e.species].height*(1+.1*fuse), c=Math.cos(e.yaw),s=Math.sin(e.yaw);
         const box=(x,y,z,w,d,l,color,swing=0)=>{
           for (const face of FACES) for (const [i,j,k] of face.points) {
             const a=x+(i-.5)*w,b=z+(k-.5)*l+(1-j)*swing;
             vertices.push(e.x+(a*c-b*s)*h,e.y+(y+j*d)*h,e.z+(a*s+b*c)*h,
-              ((e.flash>0?4:color)+.5)/ATLAS,1-.5/ATLAS,face.shade);
+              ((flash?GREEN+2:e.flash>0?4:color)+.5)/ATLAS,1-.5/ATLAS,face.shade);
           }
         };
         const stride=e.moving ? Math.sin(e.walk)*.12 : 0;
@@ -734,6 +847,21 @@
               }
             }
           }
+        }
+        if (game.CreatureModels?.buildEntityVertices(e,game.species[e.species],{
+          time,atlasSize:ATLAS,colorToTile,flashTile:4,whiteTile:GREEN+2,vertices
+        })) continue;
+        if (e.species==='creeper') {
+          box(0,.2,0,.49,.41,.46,GREEN+1);
+          box(0,.52,0,.56,.14,.52,GREEN);
+          box(0,.66,-.04,.4,.26,.36,GREEN);
+          box(0,.74,-.225,.34,.1,.03,7);
+          box(0,.76,-.245,.08,.06,.02,3);
+          for (const side of [-1,1]) {
+            box(side*.14,.92,0,.06,.08,.06,GREEN+1);
+            for (const end of [-1,1]) box(side*.18,0,end*.16,.15,.25,.15,GREEN,stride*side*end);
+          }
+          continue;
         }
         if (e.species==='spider') {
           box(0,.23,.25,.85,.57,.86,11);
@@ -777,6 +905,7 @@
           box(0,.54,-.68,.11,.15,.08,4);
         } else if (pig || cow) box(0,.6,-.68,.28,.15,.1,pig?8:2);
       }
+      if (dirty) this.refreshAtlas();
       this.drawDynamic(vertices);
     }
 
@@ -942,8 +1071,9 @@
       }
       gl.viewport(0, 0, width, height);
       const lava=underwater===game.LAVA;
-      const atmosphere=underwater?null:extras.weather?.getAtmosphere(SKY);
-      const sky = lava ? [.72,.22,.05] : underwater ? UNDERWATER : atmosphere?.sky??SKY;
+      const dimensionSky=world.dimension==='nether'?[.24,.06,.05]:world.dimension==='end'?[.06,.04,.11]:null;
+      const atmosphere=underwater||dimensionSky?null:extras.weather?.getAtmosphere(SKY);
+      const sky = lava ? [.72,.22,.05] : underwater ? UNDERWATER : dimensionSky??atmosphere?.sky??SKY;
       gl.clearColor(...sky, 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const projection = game.perspective(70 * Math.PI / 180, width / height, 0.065, 260);
@@ -959,10 +1089,10 @@
       }
 
       const fog=lava ? [.5,6] : underwater ? [1,19] : [atmosphere?.fogNear??23,atmosphere?.fogFar??46];
-      const lightScale=atmosphere?.lightScale??1;
+      const lightScale=world.dimension==='nether'?1.4:atmosphere?.lightScale??1;
       this.useAtlasProgram(matrix,eye,sky,fog,lightScale,1);
       for (const chunk of visible) chunk.mesh.opaque.forEach(batch => this.drawBatch(batch));
-      this.drawAnimals(animals,extras.time);
+      this.drawAnimals(animals,extras.time,extras.arrows);
       if (extras.playerModel) this.drawPlayer(extras.playerModel);
       if (extras.fallingBlocks?.length) this.drawFallingBlocks(extras.fallingBlocks);
       if (extras.drops?.length) this.drawDrops(extras.drops,extras.time);
@@ -974,7 +1104,7 @@
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
       for (let i = 0; i * MAX_QUADS < this.waterFaces.length; i++) this.drawBatch(this.waterBuffers[i]);
-      if (!underwater) this.drawWeather(extras.weather,eye,extras.time,world);
+      if (!underwater && !dimensionSky) this.drawWeather(extras.weather,eye,extras.time,world);
       gl.depthMask(true);
       gl.enable(gl.CULL_FACE);
       gl.disable(gl.BLEND);

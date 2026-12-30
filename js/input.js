@@ -7,7 +7,22 @@
     let state,world,animals,player,weather,drops,handState;
     let holding=false,mineKey='',progress=0,cooldown=1,miningTarget=null;
     const keys = new Set();
-    const gameKeys = new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft']);
+    const gameKeys = new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft','ShiftRight','ControlLeft','ControlRight']);
+    const creative=()=>player.gameMode==='creative';
+    const taps=new Map();
+    function clearKeys() {
+      keys.clear();
+      taps.clear();
+    }
+    function doubleTap(event,limit) {
+      const now=event.timeStamp??Date.now(), last=taps.get(event.code);
+      if (last!=null && now>=last && now-last<=limit) {
+        taps.delete(event.code);
+        return true;
+      }
+      taps.set(event.code,now);
+      return false;
+    }
     const byId=id=>document.getElementById(id);
     const held=()=>state.inventory[state.selected-1];
     const equipDuration=.18;
@@ -56,7 +71,7 @@
     });
 
     document.addEventListener('pointerlockchange', () => {
-      keys.clear();
+      clearKeys();
       audio.pause();
       stopMining();
       if (state.phase === PHASES.LOST || state.phase===PHASES.DEAD || !picker.hidden) return;
@@ -78,12 +93,12 @@
     });
     document.addEventListener('pointerlockerror', lockError);
     window.addEventListener('focus',()=>{if (locked()) audio.resume();});
-    window.addEventListener('blur', () => { audio.pause(); keys.clear(); hud.endDrag(); stopMining(); });
+    window.addEventListener('blur', () => { audio.pause(); clearKeys(); hud.endDrag(); stopMining(); });
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && locked()) audio.resume();
       if (document.hidden) {
         audio.pause();
-        keys.clear();
+        clearKeys();
         if (state.dirty || state.played) saveNow(false);
       }
     });
@@ -106,12 +121,17 @@
     document.addEventListener('keydown', event => {
       if (event.code==='F5' && state.phase===PHASES.PLAYING) event.preventDefault();
       if (!picker.hidden) {
-        if (event.repeat || (event.target===byId('recipe-search') && event.code!=='Escape')) return;
+        if (event.repeat || ([byId('recipe-search'),byId('creative-search')].includes(event.target) && event.code!=='Escape')) return;
         if (event.code==='KeyE' || event.code==='Escape') closePicker();
         return;
       }
       if (!locked() || state.phase!==PHASES.PLAYING) return;
       if (event.code==='Escape') return document.exitPointerLock();
+      if (['KeyG','F4','F3'].includes(event.code)) {
+        event.preventDefault();
+        if (!event.repeat) event.code==='F3' ? hud.toggleDebug() : toggleMode();
+        return;
+      }
       audio.unlock();
       if (!event.repeat && event.code==='KeyH') return hud.toggleHint();
       if (!event.repeat && event.code==='KeyM') return hud.toggleMute();
@@ -132,6 +152,14 @@
       }
       if (gameKeys.has(event.code)) {
         event.preventDefault();
+        if (!event.repeat && !keys.has(event.code)) {
+          if (event.code==='KeyW' && doubleTap(event,300)) keys.add('DoubleW');
+          if (event.code==='Space' && creative() && doubleTap(event,350)) {
+            player.flying=!player.flying;
+            player.grounded=player.sneaking=false;
+            player.verticalSpeed=0;
+          }
+        }
         keys.add(event.code);
       } else if (/^Digit[1-9]$/.test(event.code)) {
         event.preventDefault();
@@ -141,6 +169,7 @@
     document.addEventListener('keyup', event => {
       if (locked() && gameKeys.has(event.code)) event.preventDefault();
       keys.delete(event.code);
+      if (event.code==='KeyW') keys.delete('DoubleW');
     });
     document.addEventListener('wheel', event => {
       if (!locked()) return;
@@ -161,6 +190,7 @@
       byId('mine-progress').hidden=true;
     }
     function wear(exhaustion) {
+      if (creative()) return;
       game.Hunger.addExhaustion(player.hunger,exhaustion);
       state.inventory[state.selected-1]=game.damageTool(held());
       changed();
@@ -187,66 +217,219 @@
       if (progress<1) return;
       resetProgress();
       if (!world.setBlock(x,y,z,AIR)) return;
-      markUrgentEdit(x,z);
       audio.playBlockBreak(blockId);
       const stack=game.getBlockDrop(blockId,held());
       if (stack) drops.spawn(stack.id,stack.count,x+.5,y+.5,z+.5);
+      blockRemoved(x,y,z,blockId);
       wear(.02);
+    }
+    function blockRemoved(x,y,z,blockId) {
+      markUrgentEdit(x,z);
+      if (blockId===game.END_CRYSTAL) {
+        animals.blast({x:x+.5,y:y+.5,z:z+.5},2.2,12,'Blown up by an End Crystal',player,loot,
+          {onBlockChanged:blockRemoved,onExplosion:()=>audio.playExplosion?.()});
+      }
+      if (blockId===I.CHEST) {
+        const key=`${x},${y},${z}`;
+        for (const item of state.chests[key] ?? []) {
+          if (item) drops.spawn(item.id,item.count,x+.5,y+.5,z+.5,{durability:item.durability});
+        }
+        delete state.chests[key];
+      }
+    }
+    let noteTimer;
+    function showNote(message) {
+      const note=byId('bed-note');
+      note.textContent=message;
+      note.hidden=false;
+      clearTimeout(noteTimer);
+      noteTimer=setTimeout(()=>{note.hidden=true;},2200);
+    }
+    const modeButton=byId('toggle-gamemode');
+    function toggleMode() {
+      stopMining();
+      taps.clear();
+      state.gameMode=player.gameMode=creative()?'survival':'creative';
+      if (player.flying) player.verticalSpeed=0;
+      player.flying=false;
+      const label=creative()?'Creative':'Survival';
+      modeButton.textContent=`Mode: ${label}`;
+      if (locked()) showNote(`${label} mode`);
+      scheduleSave();
+    }
+    if (modeButton) modeButton.onclick=toggleMode;
+    function useBed({x,y,z}) {
+      if (world.dimension && world.dimension!=='overworld') return showNote('Beds only work in the Overworld');
+      player.bedSpawn=[x+.5,y+.6,z+.5];
+      const sleep=weather.timeOfDay<.5 || weather.type==='thunder';
+      if (sleep) {
+        weather.setPhase(.02);
+        weather.setWeather('clear');
+        weather.intensity=weather.lightningFlash=0;
+      }
+      showNote(sleep ? 'Slept until dawn · Respawn point set' : 'Respawn point set');
+      scheduleSave();
+    }
+    function useBucket({x,y,z,blockId,nx,ny,nz},fluid) {
+      const liquid=blockId===game.WATER || blockId===game.LAVA;
+      if (!fluid) {
+        if (!liquid || world.getFluidLevel(x,y,z)!==0 || !world.setBlock(x,y,z,AIR)) return;
+        audio.playBlockBreak(blockId);
+      } else {
+        if (!liquid && blockId!==AIR) {
+          if (!(nx || ny || nz)) return;
+          x+=nx; y+=ny; z+=nz;
+        }
+        const existing=world.getBlock(x,y,z);
+        if (existing!==AIR && !blocks[existing].liquid) return;
+        if (!world.setBlock(x,y,z,fluid,0)) return;
+        audio.playBlockPlace(fluid);
+      }
+      markUrgentEdit(x,z);
+      swing('place',.22);
+      if (creative()) return scheduleSave();
+      const result=game.createStack(fluid ? I.BUCKET : blockId===game.WATER ? I.WATER_BUCKET : I.LAVA_BUCKET);
+      consumeFromSlots(state.inventory,state.selected-1);
+      if (!held()) state.inventory[state.selected-1]=result;
+      else if (game.addItemToSlots(state.inventory,result)) drops.spawn(result.id,1,...player.position);
+      changed();
+    }
+    function pickBlock(id) {
+      const def=getItemDef(id);
+      if (!def?.isBlock) return;
+      const inv=state.inventory, active=state.selected-1, found=inv.findIndex(s=>s?.id===id);
+      if (found>=0 && found<9) return select(found+1);
+      if (creative()) inv[active]=game.createStack(id,def.maxStack);
+      else if (found>=9) [inv[active],inv[found]]=[inv[found],inv[active]];
+      else return;
+      changed();
+    }
+    // World.setBlock protects bedrock and the bottom layer even from ordinary edits.
+    // Record these exceptional removals in the same chunk and worker edit streams.
+    function removeCreative({x,y,z,blockId}) {
+      if (world.setBlock(x,y,z,AIR)) return true;
+      if ((!blocks[blockId].unbreakable && y!==game.MIN_Y) || world.getBlock(x,y,z)!==blockId) return false;
+      const cx=game.chunkCoord(x), cz=game.chunkCoord(z), key=`${cx},${cz}`;
+      const chunk=world.chunkAt(cx,cz), i=game.worldIndex(game.localCoord(x),y,game.localCoord(z));
+      chunk.data[i]=AIR;
+      chunk.fluid[i]=0;
+      if (!world.edits.has(key)) world.edits.set(key,new Map());
+      world.edits.get(key).set(i,[AIR,0]);
+      world.scheduleGravity(x,y+1,z);
+      world.wake(x,y,z);
+      for (let a=game.chunkCoord(x-1);a<=game.chunkCoord(x+1);a++) {
+        for (let b=game.chunkCoord(z-1);b<=game.chunkCoord(z+1);b++) world.dirty(a,b);
+      }
+      world.onChunkMutated?.(cx,cz,i,AIR,0);
+      return true;
     }
     document.addEventListener('mouseup',event=>{
       if (event.button===0) stopMining();
       if (event.button===2) hud.endDrag();
     });
     document.addEventListener('mousedown', event => {
-      if (!locked() || state.phase!==PHASES.PLAYING || (event.button !== 0 && event.button !== 2)) return;
+      if (!locked() || state.phase!==PHASES.PLAYING || ![0,1,2].includes(event.button)) return;
       event.preventDefault();
       audio.unlock();
       const target = player.target(world);
+      if (event.button===1) return pickBlock(target?.blockId);
       if (event.button === 0) {
-        if (player.attackCooldown>0) return;
+        if (player.attackCooldown>0 && !creative()) return;
         audio.playSwing();
         const ray=game.direction(player.yaw,player.pitch);
         const attack=game.Combat.resolveAttack({attacker:player,heldStack:held(),attackerPos:player.position,
           targetPos:player.position.map((v,i)=>v+ray[i])});
-        if (animals.attack(player.eye(),ray,target?.distance,{...attack,onDrop:loot})) {
+        if (!player.attackCooldown && animals.attack(player.eye(),ray,target?.distance,{...attack,onDrop:loot})) {
           audio.playHit(attack.critical);
           swing('attack',.26);
           player.attackCooldown=cooldown=attack.cooldown;
           player.swingTimer=.26;
           byId('hit').textContent=(attack.critical?'Crit! ':'')+'−'+attack.damage;
           wear(.1);
+        } else if (creative()) {
+          swing('attack',.22);
+          if (target && target.blockId!==AIR && removeCreative(target)) {
+            audio.playBlockBreak(target.blockId);
+            blockRemoved(target.x,target.y,target.z,target.blockId);
+            scheduleSave();
+          }
         } else {
           holding=true;
           if (!Number.isFinite(game.getMiningTime(target?.blockId,held()))) swing('attack',.26);
         }
         return;
       }
-      if ([I.CRAFTING_TABLE,I.FURNACE].includes(target?.blockId)) {
+      if (held()?.id===I.BOW) {
+        if (player.attackCooldown>0) return;
+        const ammo=state.inventory.findIndex(s=>s?.id===I.ARROW && s.count>0);
+        if (ammo<0 && !creative()) return;
+        const [x,y,z]=player.eye(),[vx,vy,vz]=game.direction(player.yaw,player.pitch).map(v=>28*v);
+        animals.fireArrow({x,y,z,vx,vy,vz,owner:'player',damage:getItemDef(I.BOW).tool.damage});
+        if (!creative()) consumeFromSlots(state.inventory,ammo);
+        swing('attack',.26);
+        player.swingTimer=.26;
+        player.attackCooldown=cooldown=.4;
+        if (!creative()) state.inventory[state.selected-1]=game.damageTool(held());
+        audio.playBow?.();
+        changed();
+        return;
+      }
+      if (target?.blockId===I.BED) return useBed(target);
+      const lighter=held()?.id===I.FLINT_AND_STEEL;
+      const eye=held()?.id===I.EYE_OF_ENDER;
+      if (target && ((lighter && target.blockId===I.OBSIDIAN) || (eye && target.blockId===I.END_PORTAL_FRAME))) {
+        const lit=lighter ? world.lightNetherPortal(target,markUrgentEdit) : world.lightEndPortal(target,markUrgentEdit);
+        if (!lit) {
+          swing('place',.22);
+          showNote(lighter
+            ? 'Need an empty 2×3+ Obsidian frame (corners optional) to light a Nether portal'
+            : 'Clear a 3×3 air space next to the End Portal Frame');
+          return;
+        }
+        if (!creative()) {
+          if (lighter) state.inventory[state.selected-1]=game.damageTool(held());
+          else consumeFromSlots(state.inventory,state.selected-1);
+        }
         swing('place',.22);
-        return openPicker(target.blockId);
+        audio.playPortal?.();
+        showNote(lighter?'Nether portal lit':'End portal activated');
+        changed();
+        return;
+      }
+      if (lighter && target) {
+        swing('place',.22);
+        showNote('Right-click an Obsidian frame block to light a Nether portal');
+        return;
+      }
+      if ([I.CRAFTING_TABLE,I.FURNACE,I.CHEST].includes(target?.blockId)) {
+        swing('place',.22);
+        return openPicker(target.blockId,`${target.x},${target.y},${target.z}`);
       }
       const def=getItemDef(held()?.id);
+      if (target && (def?.id===I.BUCKET || def?.bucketFluid)) return useBucket(target,def.bucketFluid);
       if (def?.armor) {
         const i=game.ARMOR_SLOTS.indexOf(def.armor.slot);
         [state.armor[i],state.inventory[state.selected-1]]=[held(),state.armor[i]];
         changed();
-      } else if (def?.food && player.eat(def.food)) {
+      } else if (def?.food && !creative() && player.eat(def.food)) {
         audio.playEat();
         swing('eat',.35);
         consumeFromSlots(state.inventory,state.selected-1);
         changed();
       } else if (def?.isBlock && target && (target.nx || target.ny || target.nz)) {
         const id=def.id;
+        if (blocks[id].torch && !blocks[target.blockId].solid) return;
         const offset=blocks[id].solid && blocks[target.blockId].liquid ? 0 : 1;
         const x = target.x + offset*target.nx, y = target.y + offset*target.ny, z = target.z + offset*target.nz;
         const existing = world.getBlock(x, y, z);
         if ((existing === AIR || blocks[existing].liquid)
           && (!blocks[id].solid || !overlapsBlock(player.position, x, y, z))) {
           if (world.setBlock(x,y,z,id)) {
+            if (id===I.CHEST) state.chests[`${x},${y},${z}`]=Array(27).fill(null);
             audio.playBlockPlace(id);
             markUrgentEdit(x,z);
             swing('place',.22);
-            consumeFromSlots(state.inventory,state.selected-1);
+            if (!creative()) consumeFromSlots(state.inventory,state.selected-1);
             changed();
           }
         }
@@ -255,10 +438,10 @@
 
     function bind(session) {
       ({state,world,animals,player,weather,drops,handState}=session);
-      keys.clear();
+      clearKeys();
       stopMining();
     }
-    return {bind,keys,locked,stopMining,resetProgress,mine,loot,updateHand,currentHandState,
+    return {bind,keys,locked,stopMining,resetProgress,mine,loot,blockRemoved,updateHand,currentHandState,showNote,
       get holding(){return holding;},get cooldown(){return cooldown;},get miningTarget(){return miningTarget;}};
   }
   window.VoxelCraft.createInputController=createInputController;

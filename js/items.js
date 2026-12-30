@@ -19,6 +19,16 @@
   ITEM_DEFS[ITEMS.PLANKS].fuelTime = 15;
   ITEM_DEFS[ITEMS.WOOD].fuelTime = 15;
   ITEM_DEFS[ITEMS.STICK].fuelTime = 5;
+  define(176,'BUCKET',{maxStack:16});
+  define(177,'WATER_BUCKET',{maxStack:1,bucketFluid:game.WATER});
+  define(178,'LAVA_BUCKET',{maxStack:1,bucketFluid:game.LAVA,fuelTime:1000});
+  define(179,'BOW',{maxStack:1,tool:{category:'bow',tier:1,speed:1,durability:384,damage:7}});
+  define(180,'ARROW');
+  define(181,'FLINT_AND_STEEL',{maxStack:1,tool:{category:'lighter',tier:1,speed:1,durability:64,damage:1}});
+  define(182,'BLAZE_ROD',{fuelTime:120});
+  define(183,'BLAZE_POWDER');
+  define(184,'ENDER_PEARL',{maxStack:16});
+  define(185,'EYE_OF_ENDER');
   ['COPPER_INGOT','LAPIS_LAZULI','REDSTONE','EMERALD'].forEach((key,i)=>define(109+i,key));
 
   const foods = [
@@ -67,6 +77,18 @@
   mining(I.LEAVES, 0.2, null, 0, I.APPLE);
   mining(I.GLASS, 0.3);
   mining(I.GLOWSTONE, 0.3);
+  mining(I.TORCH, 0.05);
+  mining(I.CHEST,2.5,'axe');
+  mining(I.BED,.2);
+  mining(I.NETHERRACK,.4,'pickaxe');
+  mining(I.NETHER_BRICKS,2,'pickaxe',1);
+  mining(I.SOUL_SAND,.5,'shovel');
+  mining(I.END_STONE,3,'pickaxe',1);
+  mining(I.PURPUR_BLOCK,1.5,'pickaxe',1);
+  mining(I.END_PORTAL_FRAME,4,'pickaxe',1);
+  mining(I.END_CRYSTAL,.2,null,0,null);
+  mining(I.DRAGON_EGG,1.5);
+  for (const id of [I.NETHER_PORTAL,I.END_PORTAL]) mining(id,Infinity,null,0,null);
   mining(I.COAL_ORE, 3, 'pickaxe', 1, I.COAL);
   mining(I.IRON_ORE, 3, 'pickaxe', 2);
   mining(I.GOLD_ORE, 3, 'pickaxe', 3);
@@ -100,7 +122,7 @@
     return durability>0 ? {...stack,durability} : null;
   }
   function applyArmorDamage(slots,rawDamage,cause='') {
-    if (rawDamage<=0 || cause==='Drowned' || cause==='Starved to death') return {damage:rawDamage,broken:0};
+    if (rawDamage<=0 || cause==='Drowned' || cause==='Starved to death' || cause==='Fell out of the world') return {damage:rawDamage,broken:0};
     const defense=getArmorDefense(slots), wear=Math.max(1,Math.floor(rawDamage/4));
     let broken=0;
     slots.forEach((stack,i)=>{
@@ -155,7 +177,7 @@
   function getBlockDrop(blockId, toolStack, rng = Math.random) {
     if (!canHarvest(blockId, toolStack) || (blockId === I.LEAVES && rng() >= 0.15)) return null;
     const { dropId, dropCount } = BLOCK_MINING[blockId];
-    return createStack(dropId, dropCount);
+    return dropId===null ? null : createStack(dropId, dropCount);
   }
 
   function damageTool(stack, amount = 1) {

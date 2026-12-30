@@ -1,5 +1,6 @@
 (async () => {
   const game = window.VoxelCraft;
+  game.CreatureModels?.load('assets/models/creatures.json');
   const {
     WATER, World, Player, Renderer,
     PHASES, normalizeSeed, GameStorage, GameState
@@ -56,25 +57,50 @@
     clearResetArm,clearSeedDiscard,showStatus,saveNow,scheduleSave,invalidateWorlds,markUrgentEdit});
   const {select,changed,releasePicker,returnContents}=hud;
   const {stopMining,locked,updateHand,currentHandState,keys,mine,loot}=input;
+  const combatEvents={onBlockChanged:input.blockRemoved,onFuse:()=>audio.playFuse?.(),
+    onUrgentEdit:markUrgentEdit,onTeleport:()=>audio.playTeleport?.(),onFireball:()=>audio.playFireball?.(),
+    onDragonDefeated(){
+      audio.playDragon?.();
+      input.showNote('Ender Dragon defeated! The exit portal is open.');
+      scheduleSave();
+    },
+    onExplosion:()=>{audio.playExplosion?.(); scheduleSave();},onBow:()=>audio.playBow?.(),onHit:()=>audio.playHit()};
   const {ITEMS:I,createStack,addItemToSlots}=game;
   let world,player,animals,weather,drops;
   function initSurvival(saved) {
+    player.gameMode=state.gameMode;
     weather=new game.WeatherSystem({...saved?.weather,dayPhase:saved?.dayPhase});
     streamer.reset(world);
     drops=new game.DropManager(world,saved?.drops);
     const starter=[[I.WOOD_PICKAXE,1],[I.WOOD_SWORD,1],[I.BREAD,5],[I.PLANKS,16],
       [I.COBBLESTONE,16],[I.CRAFTING_TABLE,1],[I.GLOWSTONE,4],[I.DIRT,16],[I.WOOD,8]];
     state.inventory=saved?.inventory ?? Array(36).fill(null);
+    player.bedSpawn=saved?.player?.bedSpawn ?? null;
     state.armor=player.armor=saved?.armor ?? Array(4).fill(null);
     if (!saved?.inventory) {
       const supplies=saved ? saved.hotbar.map(id=>[id,16]).concat(starter) : starter;
       supplies.forEach(([id,n],i)=>state.inventory[i]=createStack(id,n));
     }
     player.hunger=game.Hunger.createState(saved?.player);
+    bindSession();
+  }
+  function bindSession() {
     const handState={action:'idle',actionTimer:0,actionDuration:0,minePhase:0,equipTimer:0,heldId:state.inventory[state.selected-1]?.id};
     const session={state,world,player,animals,weather,drops,renderer,handState};
     hud.bind(session);
     input.bind(session);
+  }
+  function travel(destination,respawning=false) {
+    const previous=world;
+    world=state.switchDimension(previous,player,destination,respawning);
+    streamer.disposeLoadedChunks(previous,renderer);
+    streamer.reset(world);
+    animals=new game.EntityManager(world,[],state,combatEvents);
+    if (!respawning) audio.playPortal?.();
+    drops=new game.DropManager(world);
+    bindSession();
+    input.showNote('Entering '+game.dimensionNames[destination]);
+    scheduleSave();
   }
   /** @type {InstanceType<typeof GameState>} */
   let state;
@@ -158,29 +184,37 @@
     }
     streamer.disposeLoadedChunks(world,renderer);
     const cleanSeed = normalizeSeed(seedName);
-    world = new World(cleanSeed);
     const saved = storage.load(cleanSeed);
+    world = new World(cleanSeed,saved?.dimension);
     let spawnPos = null;
     if (saved) {
-      world.importEdits(saved.edits);
-      if (saved.player && streamer.isSafePlayerPosition(world, saved.player.position)) {
-        spawnPos = [...saved.player.position];
+      world.importEdits(saved.edits,true);
+      const pos=saved.player?.position;
+      // The streamer's full-cell overlap check should allow feet above a bed frame.
+      if (pos && streamer.isSafePlayerPosition({
+        load:world.load.bind(world),
+        isSolid:(x,y,z)=>world.isSolid(x,y,z) && !(pos[1]>=y+game.BED_HEIGHT && world.getBlock(x,y,z)===game.BED)
+      },pos)) {
+        spawnPos = [...pos];
       }
     }
     player = new Player(spawnPos || world.spawn());
-    animals=new game.EntityManager(world,saved?.entities);
+    player.insidePortal=!!game.blocks[world.getBlock(...player.position.map(Math.floor))]?.portal;
     if (saved && saved.player && spawnPos) {
       player.yaw = saved.player.yaw;
       player.pitch = saved.player.pitch;
       player.hp=saved.player.hp;
     }
     state = new GameState({
+      dimension:world.dimension,dimensionEdits:saved?.dimensionEdits,dimensionChests:saved?.dimensionChests,chests:saved?.chests,
+      gameMode:saved?.gameMode,dragonDefeated:saved?.dragonDefeated,
       seed: cleanSeed,
       selected: saved ? saved.selected : 1,
       playSeconds: saved ? saved.playSeconds : 0,
       savedAt: saved ? saved.savedAt : null,
       restored: Boolean(saved)
     });
+    animals=new game.EntityManager(world,saved?.entities,state,combatEvents);
     if (saved) state.hotbar=saved.hotbar;
     initSurvival(saved);
     state.subscribe(renderStateUI);
@@ -256,6 +290,7 @@
     saveNow();
   }
   byId('respawn').onclick=()=>{
+    if (state.dimension!=='overworld') travel('overworld',true);
     player.respawn(world);
     death.hidden=true;
     invalidateWorlds();
@@ -327,10 +362,16 @@
       return;
     }
     streamer.disposeLoadedChunks(world,renderer);
-    world.resetEdits();
+    world=new World(state.seed);
+    state.dimension='overworld';
+    state.dragonDefeated=false;
+    state.dimensionEdits={};
+    state.dimensionChests={};
+    state.chests={};
     player = new Player(world.spawn());
-    animals=new game.EntityManager(world);
+    animals=new game.EntityManager(world,[],state,combatEvents);
     state.hotbar=[...game.DEFAULT_HOTBAR];
+    state.gameMode='survival';
     initSurvival();
     state.playSeconds = 0;
     state.savedAt = null;
@@ -409,8 +450,10 @@
         const wet=feetInWater();
         if (weather.update(step).lightningTriggered) audio.playThunder();
         weather.advanceDay(step);
-        animals.update(player.position,step,player,loot,weather);
+        animals.update(player.position,step,player,loot,weather,combatEvents);
         player.update(world, keys, dt);
+        const destination=player.hp && player.tickPortal(world,step);
+        if (destination) travel(destination);
         if (player.hp<hp) audio.playHurt();
         if (!wet && feetInWater()) audio.playSplash();
         if (player.grounded && Math.floor(phase/Math.PI)!==Math.floor(player.walkPhase/Math.PI)) {
@@ -436,11 +479,11 @@
       const eyeLiquid=game.liquidAt(world,player.eye()), cameraLiquid=game.liquidAt(world,camera.eye);
       if (audio.active && state.phase===PHASES.PLAYING) audio.updateAmbience(weather,{underwater:eyeLiquid===WATER,
         underRoof:weather.intensity>0 && !game.openSky(world,...player.eye().map(Math.floor))});
-      hud.updateHud({camera,weather,eyeLiquid,cooldown:input.cooldown});
+      hud.updateHud({camera,weather,eyeLiquid,cooldown:input.cooldown,dt});
       hud.updateRuntime(streamer.getStatus(),storageMode);
       const first=camera.mode==='first', hand=currentHandState();
       renderer.draw(world,camera.eye,camera.yaw,camera.pitch,locked()?player.target(world):null,cameraLiquid,animals.entities,
-        {weather,drops:drops.drops,fallingBlocks:world.fallingBlocks,time:state.playSeconds,mining:input.miningTarget,hand:first?hand:null,
+        {weather,arrows:animals.arrows,drops:drops.drops,fallingBlocks:world.fallingBlocks,time:state.playSeconds,mining:input.miningTarget,hand:first?hand:null,
           playerModel:!first && camera.distance>=.65 ? {position:player.position,yaw:player.yaw,pitch:player.pitch,walkPhase:player.walkPhase,
             walkBob:player.walkBob,flash:player.flash,armor:state.armor,hand} : null});
     }
