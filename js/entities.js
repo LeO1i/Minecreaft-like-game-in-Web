@@ -2,7 +2,10 @@
   const game=window.VoxelCraft;
   const species=game.Combat.MOB_SPECS;
   const passive=Object.keys(species).filter(key=>!species[key].hostile);
-  const hostile=Object.keys(species).filter(key=>species[key].hostile);
+  const hostile=Object.keys(species).filter(key=>species[key].hostile && !species[key].dimension);
+  const populations={overworld:hostile,nether:['blaze','ghast','zombified_piglin'],end:['enderman']};
+  const causes={arrow:'Shot by a skeleton',fireball:'Burned by a blaze',ghast_fireball:'Fireballed by a ghast',
+    dragon_fireball:'Roasted by the Ender Dragon'};
   const SPAWN_RULES=Object.freeze({
     MIN_DISTANCE:24, MAX_DISTANCE:44, DESPAWN_DISTANCE:48, LIGHT_RADIUS:7,
     HOSTILE_CAP:6, PASSIVE_CAP:16, TOTAL_CAP:20
@@ -29,12 +32,17 @@
   function canSpawnAt(world,type,x,y,z,playerPos,weather=null) {
     if (!Object.hasOwn(species,type) || !Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z)) return false;
     const spec=species[type],mx=x+.5,mz=z+.5;
+    const dimension=world.dimension??'overworld';
+    if (spec.boss || (dimension!==(spec.dimension??'overworld') &&
+      !(dimension==='overworld' && spec.rareOverworld && !daylight(weather)))) return false;
     if (y<=minY || y+Math.ceil(spec.height)>maxY || !world.chunkAt(game.chunkCoord(x),game.chunkCoord(z))) return false;
     if (playerPos) {
       const distance=Math.hypot(mx-playerPos[0],y-(playerPos[1]??0),mz-playerPos[2]);
       if (!(distance>=SPAWN_RULES.MIN_DISTANCE && distance<=SPAWN_RULES.MAX_DISTANCE)) return false;
     }
     const id=world.getBlock(x,y-1,z),floor=game.blocks[id];
+    if (dimension==='nether' && ![game.NETHERRACK,game.NETHER_BRICKS,game.SOUL_SAND].includes(id)) return false;
+    if (dimension==='end' && ![game.END_STONE,game.OBSIDIAN,game.PURPUR_BLOCK].includes(id)) return false;
     if (floor?.solid!==true || floor.translucent || floor.liquid || id===game.BEDROCK || id===game.LEAVES) return false;
     if (!spec.hostile && (id!==game.GRASS || !daylight(weather))) return false;
 
@@ -46,6 +54,7 @@
         }
       }
     }
+    if (dimension!=='overworld') return true;
     const sky=game.openSky(world,x,y,z);
     if (!spec.hostile) return sky===true;
     if (sky && daylight(weather) && !stormDark(weather)) return false;
@@ -57,22 +66,43 @@
     return species[e.species]?.burnsInSunlight===true && (weather?.timeOfDay??1)>=.5 && !raining(weather)
       && (fluid??game.liquidAt(world,[e.x,e.y+.05,e.z]))!==game.WATER && skyAbove(world,e);
   }
+  // Distance to the first intersection along a finite ray, shared by melee and arrows.
+  function boxHit(origin,ray,reach,lo,hi) {
+    let near=0,far=reach;
+    for (let i=0;i<3;i++) {
+      if (!ray[i]) {
+        if (origin[i]<lo[i] || origin[i]>hi[i]) return Infinity;
+      } else {
+        const a=(lo[i]-origin[i])/ray[i],b=(hi[i]-origin[i])/ray[i];
+        near=Math.max(near,Math.min(a,b)); far=Math.min(far,Math.max(a,b));
+      }
+    }
+    return near<=far ? near : Infinity;
+  }
+  const gravity=18;
   class EntityManager {
-    constructor(world,saved=[]) {
+    constructor(world,saved=[],state=null,events={}) {
       this.world=world;
+      this.state=state??{dragonDefeated:false};
+      this.events=events;
+      this.healTimer=0;
       this.entities=[];
+      this.arrows=[];
       this.nextId=1;
       this.timer=0;
       for (const e of saved) this.spawn(e.species,e.x,e.y,e.z,e);
+      if (state && world.dimension==='end') this.spawn('ender_dragon',0,78,0);
     }
 
     spawn(type,x,y,z,saved={}) {
-      if (this.entities.length>=SPAWN_RULES.TOTAL_CAP || !Object.hasOwn(species,type)) return;
+      if (!Object.hasOwn(species,type)) return;
+      if (species[type].boss && (this.state.dragonDefeated || this.entities.some(e=>e.species===type))) return;
       const enemy=species[type].hostile;
-      if (this.entities.filter(e=>species[e.species].hostile===enemy).length >= (enemy?SPAWN_RULES.HOSTILE_CAP:SPAWN_RULES.PASSIVE_CAP)) return;
+      if (!species[type].boss && (this.entities.length>=SPAWN_RULES.TOTAL_CAP ||
+        this.entities.filter(e=>species[e.species].hostile===enemy).length >= (enemy?SPAWN_RULES.HOSTILE_CAP:SPAWN_RULES.PASSIVE_CAP))) return;
       const animal={id:this.nextId,species:type,x,y,z,hp:species[type].hp,yaw:Math.random()*Math.PI*2,
         vx:0,vy:0,vz:0,attackCooldown:0,fall:0,flash:0,flee:0,walk:0,moving:false,decision:Math.random()*2,
-        burn:0,fireTimer:0,fireTick:0,...saved};
+        burn:0,fireTimer:0,fireTick:0,fuse:0,...saved};
       this.nextId=Math.max(this.nextId,animal.id+1);
       this.entities.push(animal);
       return animal;
@@ -80,11 +110,14 @@
 
     populate(position,enemy=false,weather=null) {
       const [px,py=0,pz]=position;
-      const names=enemy?hostile:passive;
-      const type=names[(this.nextId-1)%names.length];
+      const dimension=this.world.dimension??'overworld';
+      if (!enemy && dimension!=='overworld') return;
+      const names=enemy?populations[dimension]:passive;
+      const rare=enemy && dimension==='overworld' && !daylight(weather) && Math.random()>.95;
+      const type=rare?'enderman':names[(this.nextId-1)%names.length];
       const {MIN_DISTANCE:minR,MAX_DISTANCE:maxR}=SPAWN_RULES;
       const low=Math.max(minY+2,Math.floor(py)-24),high=Math.min(maxY-2,Math.floor(py)+24);
-      const surfaceAllowed=!daylight(weather) || stormDark(weather);
+      const surfaceAllowed=dimension!=='overworld' || !daylight(weather) || stormDark(weather);
       if (!enemy && !daylight(weather)) return;
       const stride=game.CHUNK_SIZE**2;
       for (let i=0;i<32;i++) {
@@ -114,39 +147,233 @@
       }
     }
 
-    update(position,dt,player,onDrop,weather=null) {
+    fireArrow({x,y,z,vx,vy,vz,owner,damage,kind='arrow'}) {
+      const arrow={x,y,z,vx,vy,vz,owner,damage,kind,age:0};
+      this.arrows.push(arrow);
+      return arrow;
+    }
+
+    stepArrows(dt,player,onDrop,opts={}) {
+      if (!this.arrows.length) return;
+      this.arrows=this.arrows.filter(a=>{
+        // Sweep short chords of the ballistic arc, clipping each to the first solid face.
+        let remaining=Math.min(dt,12-a.age);
+        a.age+=dt;
+        while (remaining>0) {
+          const t=Math.min(remaining,1/30),origin=[a.x,a.y,a.z];
+          remaining-=t;
+          const g=a.kind==='arrow'?gravity:0;
+          const delta=[a.vx*t,(a.vy-g*t/2)*t,a.vz*t],length=Math.hypot(...delta);
+          a.vy-=g*t;
+          if (!length) continue;
+          const ray=delta.map(v=>v/length),wall=game.raycastSolid(this.world,origin,ray,length);
+          const reach=wall?.distance??length;
+          const knockback=game.Combat.knockback(a.vx,a.vz,5);
+          if (a.owner==='player') {
+            if (this.attack(origin,ray,reach,{...opts,damage:a.damage,knockback,onDrop})) {
+              opts.onHit?.();
+              return false;
+            }
+          } else if (player && player.gameMode!=='creative') {
+            const [x,y,z]=player.position;
+            const hit=boxHit(origin,ray,reach,[x-.3,y,z-.3],[x+.3,y+1.8,z+.3]);
+            if (hit<reach) {
+              player.hurt(a.damage,causes[a.kind]);
+              player.applyKnockback(...knockback);
+              this.impact(a,ray,hit,null,onDrop,opts);
+              return false;
+            }
+          }
+          if (wall) { this.impact(a,ray,reach,player,onDrop,opts); return false; }
+          a.x+=delta[0]; a.y+=delta[1]; a.z+=delta[2];
+        }
+        return a.age<12;
+      });
+    }
+
+    impact(a,ray,distance,player,onDrop,opts) {
+      if (a.kind!=='ghast_fireball' && a.kind!=='dragon_fireball') return;
+      const point={x:a.x+ray[0]*distance,y:a.y+ray[1]*distance,z:a.z+ray[2]*distance};
+      // Direct hits already dealt full damage. Only ghasts excavate terrain.
+      this.blast(point,2,a.damage,causes[a.kind],player,onDrop,opts,a.kind==='ghast_fireball');
+    }
+
+    explode(e,player,onDrop,opts) {
+      const spec=species[e.species];
+      e.hp=0;
+      e.detonated=true;
+      this.blast(e,spec.explosionRadius,spec.explosionDamage,'Blown up by a creeper',player,onDrop,opts);
+    }
+
+    blast(e,r,power,cause,player,onDrop,opts,excavate=true) {
+      opts.onExplosion?.();
+      if (excavate) for (let x=Math.floor(e.x-r);x<=e.x+r;x++) {
+        for (let z=Math.floor(e.z-r);z<=e.z+r;z++) {
+          for (let y=Math.max(minY,Math.floor(e.y-r));y<=Math.min(maxY,e.y+r);y++) {
+            if (Math.hypot(x+.5-e.x,y+.5-e.y,z+.5-e.z)>r) continue;
+            const id=this.world.getBlock(x,y,z),block=game.blocks[id];
+            if (id===game.AIR || id===game.BEDROCK || id===game.OBSIDIAN || block.liquid) continue;
+            if (this.world.setBlock(x,y,z,game.AIR)===false) continue;
+            opts.onBlockChanged?.(x,y,z,id);
+            const drop=game.BLOCK_MINING?.[id];
+            if (block.solid && drop?.dropId && Math.random()<.3) {
+              onDrop?.({id:drop.dropId,count:drop.dropCount},{x:x+.5,y,z:z+.5});
+            }
+          }
+        }
+      }
+      const blast=(x,y,z,mob)=>{
+        const dx=x-e.x,dz=z-e.z,force=1-Math.hypot(dx,y-e.y,dz)/(r*1.5);
+        if (force<=0) return;
+        const damage=power*force,impulse=game.Combat.knockback(dx,dz,12*force);
+        impulse[1]=7*force;
+        if (mob) {
+          mob.hp-=damage; mob.flash=.2;
+          [mob.vx,mob.vy,mob.vz]=impulse;
+        } else {
+          player.hurt(damage,cause);
+          player.applyKnockback(...impulse);
+        }
+      };
+      if (player && player.gameMode!=='creative') blast(...player.position);
+      for (const mob of this.entities) if (mob.hp>0) blast(mob.x,mob.y,mob.z,mob);
+    }
+
+    hostileAction(e,position,dt,player,onDrop,opts) {
+      if (player.gameMode==='creative') {
+        e.moving=false;
+        e.fuse=0;
+        return;
+      }
+      const spec=species[e.species],action=game.Combat.computeHostileAction(e,position,dt);
+      e.attackCooldown=Math.max(0,e.attackCooldown-dt);
+      e.yaw=action.yaw;
+      e.moving=action.chasing;
+      const distance=Math.hypot(e.x-position[0],e.y-position[1],e.z-position[2]);
+      if (!action.hit && !spec.fuseTime && !(spec.ranged && distance<=9)) return;
+      const from=[e.x,e.y+spec.height*.75,e.z];
+      const delta=player.eye().map((v,i)=>v-from[i]),length=Math.hypot(...delta);
+      const special=spec.ranged || !!spec.fuseTime;
+      const visible=distance<=spec.aggroRange && (!length || !game.raycast(this.world,from,delta.map(v=>v/length),length,special));
+      if (special && !visible && distance<=spec.aggroRange) e.moving=true;
+      if (spec.fuseTime) {
+        if (!visible || distance>5) e.fuse=Math.max(0,e.fuse-dt*1.5);
+        else if (distance<=spec.attackRange) {
+          if (!e.fuse) opts.onFuse?.();
+          e.fuse+=dt;
+          if (e.fuse>=spec.fuseTime-1e-9) this.explode(e,player,onDrop,opts);
+        }
+      } else if (visible && action.hit) {
+        if (spec.ranged) {
+          e.moving=false;
+          // Aim at chest height and compensate for gravity during flight.
+          const [x,y,z]=from,dx=position[0]-x,dy=position[1]+1-y,dz=position[2]-z;
+          const t=Math.hypot(dx,dy,dz)/spec.arrowSpeed;
+          const aimY=spec.projectile?dy:dy+gravity*t*t/2,scale=spec.arrowSpeed/(Math.hypot(dx,aimY,dz)||1);
+          this.fireArrow({x,y,z,vx:dx*scale,vy:aimY*scale,vz:dz*scale,owner:e.species,damage:action.damage,kind:spec.projectile});
+          if (spec.projectile) opts.onFireball?.(); else opts.onBow?.();
+        } else {
+          player.hurt(action.damage,action.cause);
+          player.applyKnockback(...action.knockback);
+        }
+        e.attackCooldown=spec.attackCooldown;
+      }
+    }
+
+    hasCrystal() {
+      // Match endColumn's eight pillar centers and possible cap heights.
+      for (let i=0;i<8;i++) {
+        const x=Math.round(24*Math.cos(i*Math.PI/4)),z=Math.round(24*Math.sin(i*Math.PI/4));
+        const cx=game.chunkCoord(x),cz=game.chunkCoord(z);
+        const loaded=this.world.chunkAt(cx,cz);
+        // Unedited, unloaded pillars always have a crystal. For edited chunks
+        // inspect generated data without attaching them to the streamer's world.
+        if (!loaded && this.world.edits && !this.world.edits.has(`${cx},${cz}`)) return true;
+        const data=!loaded && this.world.generateChunkData?.(cx,cz);
+        for (let y=75;y<=87;y++) {
+          const id=data?data[game.worldIndex(game.localCoord(x),y,game.localCoord(z))]:this.world.getBlock(x,y,z);
+          if (id===game.END_CRYSTAL) return true;
+        }
+      }
+      return false;
+    }
+
+    fly(e,dt,position,blocked) {
+      const spec=species[e.species];
+      let altitude=position[1]+(e.species==='ghast'?7:2.5);
+      let dx=e.moving?Math.sin(e.yaw):0,dz=e.moving?-Math.cos(e.yaw):0;
+      if (spec.boss) {
+        e.flightTime=(e.flightTime??0)+dt;
+        const angle=Math.atan2(e.z,e.x),r=Math.hypot(e.x,e.z);
+        const swoop=Math.max(0,Math.sin(e.flightTime*.5))**4;
+        const radial=(20-12*swoop-r)/5;
+        dx=radial*Math.cos(angle)-Math.sin(angle);
+        dz=radial*Math.sin(angle)+Math.cos(angle);
+        altitude=76-10*swoop;
+        this.healTimer+=dt;
+        if (this.healTimer>=1-1e-9) {
+          const ticks=Math.floor(this.healTimer+1e-9);
+          this.healTimer-=ticks;
+          if (e.hp<spec.hp && this.hasCrystal()) e.hp=Math.min(spec.hp,e.hp+ticks);
+        }
+      }
+      const scale=spec.speed/Math.max(1,Math.hypot(dx,dz)),blend=1-Math.exp(-4*dt);
+      e.vx+=(dx*scale-e.vx)*blend;
+      e.vz+=(dz*scale-e.vz)*blend;
+      e.vy+=(Math.max(-spec.speed,Math.min(spec.speed,altitude-e.y))-e.vy)*blend;
+      const x=e.x+e.vx*dt,z=e.z+e.vz*dt,y=e.y+e.vy*dt;
+      if (spec.boss || !blocked(x,e.y,z)) { e.x=x; e.z=z; }
+      if (spec.boss || !blocked(e.x,y,e.z)) e.y=y;
+      if (spec.boss) { e.yaw=Math.atan2(e.vx,-e.vz); e.moving=true; }
+      e.walk+=dt*4;
+    }
+
+    teleport(e,opts) {
+      const start=Math.random()*Math.PI*2;
+      for (let i=0;i<24;i++) {
+        const angle=start+i*2.4,r=6+6*Math.random();
+        const x=e.x+Math.cos(angle)*r,z=e.z+Math.sin(angle)*r;
+        const bx=Math.floor(x),bz=Math.floor(z);
+        if (!this.world.chunkAt(game.chunkCoord(bx),game.chunkCoord(bz))) continue;
+        for (let y=Math.min(maxY-3,Math.floor(e.y)+5);y>=Math.max(minY+1,Math.floor(e.y)-6);y--) {
+          if (!this.world.isSolid(bx,y-1,bz)) continue;
+          let clear=true;
+          for (let a=Math.floor(x-.725);a<=x+.725;a++) for (let b=Math.floor(z-.725);b<=z+.725;b++) {
+            for (let h=y;h<y+3;h++) if (this.world.getBlock(a,h,b)!==game.AIR) clear=false;
+          }
+          if (!clear) continue;
+          Object.assign(e,{x,y,z,vx:0,vy:0,vz:0,fall:0});
+          opts.onTeleport?.(e);
+          return;
+        }
+      }
+    }
+
+    update(position,dt,player,onDrop,weather=null,opts=this.events) {
+      if (player && this.world.dimension==='end' && !this.state.dragonDefeated && !this.entities.some(e=>species[e.species].boss))
+        this.spawn('ender_dragon',0,78,0);
+      this.stepArrows(dt,player,onDrop,opts);
       this.timer-=dt;
       if (this.timer<=0 && this.entities.length<SPAWN_RULES.TOTAL_CAP) {
         this.populate(position,false,weather);
         if (player && this.entities.filter(e=>species[e.species].hostile).length<SPAWN_RULES.HOSTILE_CAP) this.populate(position,true,weather);
         this.timer=.9;
       }
+      for (const e of this.entities) {
+        if (e.y<(game.MIN_Y??-64)-16) { e.hp=0; continue; }
+        if (e.hp<=0 || (!species[e.species].boss && !this.world.chunkAt(game.chunkCoord(e.x),game.chunkCoord(e.z)))) continue;
+        if (player && species[e.species].hostile) this.hostileAction(e,position,dt,player,onDrop,opts);
+        if (e.hp>0) this.step(e,dt,weather,position,opts);
+      }
+      // A blast may have killed a mob that already took its turn.
       this.entities=this.entities.filter(e=>{
-        if (Math.hypot(e.x-position[0],e.y-position[1],e.z-position[2])>SPAWN_RULES.DESPAWN_DISTANCE) return false;
-        if (this.world.chunkAt(game.chunkCoord(e.x),game.chunkCoord(e.z))) {
-          if (player && species[e.species].hostile) {
-            const action=game.Combat.computeHostileAction(e,position,dt);
-            e.attackCooldown=Math.max(0,e.attackCooldown-dt);
-            e.yaw=action.yaw;
-            e.moving=action.chasing;
-            if (action.hit) {
-              const from=[e.x,e.y+species[e.species].height*.75,e.z];
-              const delta=player.eye().map((v,i)=>v-from[i]), length=Math.hypot(...delta);
-              if (!length || !game.raycast(this.world,from,delta.map(v=>v/length),length)) {
-                player.hurt(action.damage,action.cause);
-                player.applyKnockback(...action.knockback);
-                e.attackCooldown=species[e.species].attackCooldown;
-              }
-            }
-          }
-          this.step(e,dt,weather);
-          if (e.hp<=0) this.loot(e,onDrop);
-        }
-        return e.hp>0;
+        if (e.hp<=0 && !e.detonated && e.y>=(game.MIN_Y??-64)-16) this.loot(e,onDrop,opts);
+        return e.hp>0 && (species[e.species].boss || Math.hypot(e.x-position[0],e.y-position[1],e.z-position[2])<=SPAWN_RULES.DESPAWN_DISTANCE);
       });
     }
 
-    step(e,dt,weather=null) {
+    step(e,dt,weather=null,position=[e.x,e.y,e.z],opts=this.events) {
+      if (e.y<(game.MIN_Y??-64)-16) { e.hp=0; return; }
       const world=this.world;
       e.flash=Math.max(0,e.flash-dt);
       e.flee=Math.max(0,e.flee-dt);
@@ -165,7 +392,15 @@
         }
         return false;
       };
+      if (species[e.species].flying) return this.fly(e,dt,position,blocked);
       const fluid=game.liquidAt(world,[e.x,e.y+.05,e.z]);
+      if (species[e.species].teleports) {
+        e.teleportDelay=Math.max(0,(e.teleportDelay??0)-dt);
+        if (!e.teleportDelay && (fluid===game.WATER || (raining(weather) && skyAbove(world,e)))) {
+          e.teleportDelay=1;
+          return this.teleport(e,opts);
+        }
+      }
       if (fluid===game.WATER || (e.fireTimer>0 && raining(weather) && skyAbove(world,e))) {
         e.fireTimer=e.fireTick=0;
       } else if (isExposedToSunlight(world,e,weather,fluid)) {
@@ -211,39 +446,44 @@
         e.vy=0;
       }
       else { e.fall+=Math.max(0,e.y-y); e.y=y; }
+      if (e.y<(game.MIN_Y??-64)-16) e.hp=0;
     }
 
-    loot(e,onDrop) {
+    loot(e,onDrop,opts) {
+      if (species[e.species].boss && this.world.dimension==='end' && !this.state.dragonDefeated) {
+        this.state.dragonDefeated=true;
+        for (let x=-1;x<=1;x++) for (let z=-1;z<=1;z++) {
+          const center=!x && !z;
+          this.world.setBlock(x,center?66:62,z,center?game.DRAGON_EGG:game.END_PORTAL);
+          opts.onUrgentEdit?.(x,z);
+        }
+        opts.onDragonDefeated?.();
+      }
       for (const stack of game.Combat.getMobDrops(e.species)) onDrop?.(stack,e);
     }
 
     attack(origin,ray,reach=6,opts={}) {
       let hit;
       for (const e of this.entities) {
+        if (e.hp<=0) continue;
         const h=species[e.species].height;
         const c=Math.abs(Math.cos(e.yaw)),s=Math.abs(Math.sin(e.yaw));
-        const rx=species[e.species].hostile ? (e.species==='spider'?.65:.4) : h*(.35*c+.6*s);
+        const rx=species[e.species].flying ? h*.45 : species[e.species].hostile ? (e.species==='spider'?.65:.4) : h*(.35*c+.6*s);
         const rz=species[e.species].hostile ? rx : h*(.35*s+.6*c);
         const lo=[e.x-rx,e.y,e.z-rz],hi=[e.x+rx,e.y+h,e.z+rz];
-        let near=0,far=reach;
-        for (let i=0;i<3;i++) {
-          if (!ray[i]) {
-            if (origin[i]<lo[i] || origin[i]>hi[i]) far=-1;
-          } else {
-            const a=(lo[i]-origin[i])/ray[i],b=(hi[i]-origin[i])/ray[i];
-            near=Math.max(near,Math.min(a,b)); far=Math.min(far,Math.max(a,b));
-          }
-        }
-        if (near<=far && near<reach) { hit=e; reach=near; }
+        const near=boxHit(origin,ray,reach,lo,hi);
+        if (near<reach) { hit=e; reach=near; }
       }
       if (!hit) return false;
+      opts={...this.events,...opts};
+      if (species[hit.species].neutral) hit.provoked=true;
       hit.hp-=opts.damage??4; hit.flash=.2; hit.moving=true;
       [hit.vx,hit.vy,hit.vz]=opts.knockback??[0,4,0];
       hit.decision=hit.flee=2; hit.yaw=Math.atan2(ray[0],-ray[2]);
       if (hit.hp<=0) {
         this.entities.splice(this.entities.indexOf(hit),1);
-        this.loot(hit,opts.onDrop);
-      }
+        this.loot(hit,opts.onDrop,opts);
+      } else if (species[hit.species].teleports) this.teleport(hit,opts);
       return true;
     }
   }

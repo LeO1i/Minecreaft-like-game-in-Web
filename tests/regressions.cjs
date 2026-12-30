@@ -59,7 +59,7 @@ test('world bounds, mesh coordinates, DDA and drops cover deep mines and tall bu
     assert(!world.setBlock(0,y,0,V.DIRT));
     assert.equal(world.getBlock(0,y,0),V.AIR);
     assert.equal(world.getFluidLevel(0,y,0),0);
-    assert.equal(world.isSolid(0,y,0),y<0);
+    assert.equal(world.isSolid(0,y,0),false);
   }
   c.data.fill(0);
   const drops=new V.DropManager(world);
@@ -638,10 +638,13 @@ test('real SQLite serializes writes, migrates legacy data and isolates seeds',as
     writes.push(bytes); active--;
   },legacy);
   assert.equal(store.load('old').selected,3);
-  const world=flat(), player=new V.Player([3,1,3]), animals=new V.EntityManager(world);
-  for (const type of Object.keys(V.species)) animals.spawn(type,2,1,2);
+  const world=flat(), player=new V.Player([3,1,3]);
+  // Exercise every registered species independently of the live hostile spawn cap.
+  const animals={entities:Object.keys(V.species).map((species,i)=>({
+    id:i+1,species,x:2,y:1,z:2,hp:V.species[species].hp,yaw:0
+  }))};
   world.setBlock(1,1,1,V.LAVA,2);
-  const state=new V.GameState({seed:'new',selected:9});
+  const state=new V.GameState({seed:'new',selected:9,dragonDefeated:true});
   state.hotbar[8]=V.GLOWSTONE;
   for (const hp of [17,13]) {
     player.hp=hp;
@@ -656,6 +659,7 @@ test('real SQLite serializes writes, migrates legacy data and isolates seeds',as
   const restored=new V.SqliteStorage(new SQL.Database(writes.at(-1)),undefined,legacy);
   assert.equal(restored.getLastSeed(),'new');
   const saved=restored.load('new');
+  assert.equal(saved.dragonDefeated,true);
   assert.equal(saved.player.hp,13);
   assert.equal(saved.selected,9);
   assert.deepEqual(saved.hotbar,[1,2,3,9,10,4,12,7,21]);
@@ -664,13 +668,13 @@ test('real SQLite serializes writes, migrates legacy data and isolates seeds',as
   assert.deepEqual(restored.load('old').edits,{'1,1':[[400,3]]});
   assert(await restored.clear('old'));
   assert.equal(restored.load('old'),null);
-  assert.equal(restored.load('new').entities.length,7);
+  assert.equal(restored.load('new').entities.length,Object.keys(V.species).length);
   assert(await restored.clear('new'));
   for (const table of ['worlds','world_entities','block_edits']) assert.deepEqual(restored.db.exec('SELECT * FROM '+table),[]);
 });
 
 test('seeded terrain includes all ores, tapered bedrock, beaches, snow and deep lava pools',()=>{
-  assert.equal(V.blocks.length,28);
+  assert.equal(V.blocks.length,41);
   const w=new V.World('mining'), seen=new Set();
   const layers=[0,0,0,0,0];
   let deep=0;
@@ -952,7 +956,7 @@ test('workstations register and mesh with distinct top, side and front tiles',()
 });
 
 test('sprint, exhaustion, hunger threshold, food, starvation and respawn',()=>{
-  const w=flat(),p=new V.Player([8,1,13]),keys=new Set(['KeyW','ShiftLeft']);
+  const w=flat(),p=new V.Player([8,1,13]),keys=new Set(['KeyW','ControlLeft']);
   for(let i=0;i<120;i++) p.step(w,keys);
   assert(p.sprinting && Math.abs(p.position[2]-6.2)<1e-6 && p.hunger.exhaustion>.14);
   p.hunger.hunger=6;
@@ -998,7 +1002,9 @@ test('undead ignite in daylight, take timed damage, show flickering flames and d
   run(1);
   assert.deepEqual([zombie.hp,skeleton.hp,spider.hp,spider.fireTimer],[19,15,14,0]);
   zombie.hp=skeleton.hp=1;run(20);
-  assert.deepEqual(m.entities,[spider]);assert.deepEqual(loot.map(s=>s.id),[127,106]);
+  assert.deepEqual(m.entities,[spider]);
+  assert.deepEqual(loot.slice(0,2).map(s=>s.id),[127,106]);
+  assert(loot.length===2 || (loot.length===3 && loot[2].id===V.ITEMS.ARROW && [1,2].includes(loot[2].count)));
 });
 
 test('night, shade and storms block ignition; rain and water extinguish burning undead',()=>{

@@ -178,9 +178,16 @@ meter::-webkit-meter-bar { background:#050811; border:0 }
 meter::-webkit-meter-optimum-value { background:var(--wear) }
 meter::-moz-meter-bar { background:var(--wear) }
 #time-status {position:absolute;top:76px;right:16px;color:#ffe2a1}
+#debug-hud {position:absolute;top:16px;left:16px;margin:0;padding:8px 12px;background:#091420db;color:#edf6ff;font:13px/1.45 ui-monospace,monospace;pointer-events:none}
+#debug-hud:not([hidden]) + #keybind-hint,#game:not([data-state="playing"]) #debug-hud {display:none}
+#creative-items {max-height:min(24vh,190px);overflow-y:auto;overscroll-behavior:contain;padding:3px;scrollbar-color:var(--leaf) #091420}
+#creative-catalog .recipe-tools {flex-wrap:wrap}
+#creative-search {flex-basis:120px}
+#toggle-gamemode {grid-column:1/-1}
 #weather-status {position:absolute;top:16px;right:16px;text-transform:capitalize}
 #camera-status {position:absolute;top:46px;right:16px}
 #runtime-status {position:absolute;top:106px;right:16px;border-color:#ffc267aa}
+#bed-note {position:absolute;top:20%;left:50%;transform:translateX(-50%);text-align:center;pointer-events:none}
 #menu-runtime,#runtime-status {color:#ffcb72}
 #mute-status {position:absolute;top:136px;right:16px}
 #runtime-status[hidden]+#mute-status {top:106px}
@@ -331,3 +338,8 @@ kbd {
   .overlay {padding:12px 8px}
   .controls dt {flex-shrink:0}
 }
+#boss-bar { position:absolute; top:16px; left:50%; transform:translateX(-50%); width:min(360px,48vw); text-align:center; color:white; text-shadow:2px 2px #190729; font-weight:bold; pointer-events:none; }
+#boss-health { display:block; width:100%; height:12px; margin-top:4px; border:2px solid #250831; background:#42164d; accent-color:#ce54ed; }
+#boss-health::-webkit-progress-bar { background:#42164d; }
+#boss-health::-webkit-progress-value { background:#ce54ed; }
+#boss-health::-moz-progress-bar { background:#ce54ed; }

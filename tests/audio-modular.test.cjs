@@ -71,6 +71,8 @@ test('gesture creates one context; effects use finite envelopes, surface filters
   assert.ok(down.initial>down.end && up.initial<up.end);
   cue(()=>audio.playSwing(),1);cue(()=>audio.playHit(),2);cue(()=>audio.playHit(true),3);
   cue(()=>audio.playHurt(),1);
+  cue(()=>audio.playPortal(),2);cue(()=>audio.playFireball(),1);
+  cue(()=>audio.playTeleport(),2);cue(()=>audio.playDragon(),2);
   const crunch=cue(()=>audio.playEat(),2);
   assert.ok(crunch[1].startTime>crunch[0].startTime);
   const pickup=cue(()=>audio.playPickup(),2);
@@ -213,7 +215,7 @@ test('recipe book lists every recipe, filters by category and ingredient, enforc
   get('recipe-tab-book').onclick();
   const list=get('recipe-list'),filter=get('recipe-filter'),search=get('recipe-search');
   assert.equal(list.children.length,V.RECIPES.length+Object.keys(V.SMELTING_RECIPES).length);
-  for (const [category,n] of [['Tools',20],['Armor',16],['Smelting',9],['Blocks',4]]) {
+  for (const [category,n] of [['Tools',22],['Armor',16],['Smelting',10],['Blocks',9]]) {
     filter.value=category;filter.onchange();assert.equal(list.children.length,n);
   }
   search.value='cobblestone';search.oninput();assert.equal(list.children.length,1);

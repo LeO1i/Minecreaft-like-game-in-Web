@@ -50,12 +50,38 @@
       attackRange: 1.8, attackCooldown: 1.1, aggroRange: 16, drops: [{ id: 127, min: 1, max: 2 }]
     },
     skeleton: {
-      hp: 16, height: 1.85, hostile: true, speed: 2.5, attackDamage: 3,
-      attackRange: 2.4, attackCooldown: 1.3, aggroRange: 18, drops: [{ id: 106, min: 1, max: 2 }]
+      hp: 16, height: 1.85, hostile: true, speed: 2.5, attackDamage: 4, ranged: true, arrowSpeed: 22,
+      attackRange: 12, attackCooldown: 1.8, aggroRange: 18,
+      drops: [{ id: 106, min: 1, max: 2 }, { id: 180, min: 0, max: 2 }]
     },
     spider: {
       hp: 14, height: 0.9, hostile: true, speed: 3.3, attackDamage: 2,
       attackRange: 1.7, attackCooldown: 0.9, aggroRange: 14, drops: [{ id: 107, min: 1, max: 2 }]
+    },
+    creeper: {
+      hp: 20, height: 1.7, hostile: true, speed: 2.3, attackRange: 3, attackCooldown: 0,
+      fuseTime: 1.5, explosionRadius: 3.5, explosionDamage: 18, aggroRange: 16,
+      drops: [{ id: 108, min: 1, max: 2 }]
+    },
+    blaze: {
+      hp:20,height:1.8,hostile:true,flying:true,dimension:'nether',speed:2.4,ranged:true,projectile:'fireball',
+      arrowSpeed:18,attackDamage:5,attackRange:16,attackCooldown:2,aggroRange:20,drops:[{id:182,min:1,max:2}]
+    },
+    ghast: {
+      hp:10,height:3.2,hostile:true,flying:true,dimension:'nether',speed:2,ranged:true,projectile:'ghast_fireball',explosive:true,
+      arrowSpeed:15,attackDamage:8,attackRange:28,attackCooldown:3,aggroRange:32,drops:[{id:108,min:1,max:2}]
+    },
+    zombified_piglin: {
+      hp:20,height:1.9,hostile:true,neutral:true,dimension:'nether',speed:2.8,attackDamage:5,attackRange:2,
+      attackCooldown:1,aggroRange:16,drops:[{id:103,min:1,max:1},{id:127,min:0,max:2}]
+    },
+    enderman: {
+      hp:40,height:2.9,hostile:true,neutral:true,dimension:'end',rareOverworld:true,speed:3.6,attackDamage:7,
+      attackRange:2.2,attackCooldown:1,aggroRange:18,teleports:true,drops:[{id:184,min:1,max:1}]
+    },
+    ender_dragon: {
+      hp:200,height:3.8,hostile:true,boss:true,flying:true,dimension:'end',speed:7.5,ranged:true,projectile:'dragon_fireball',
+      arrowSpeed:20,attackDamage:10,attackRange:24,attackCooldown:2.8,aggroRange:64,drops:[{id:184,min:2,max:4}]
     }
   };
 
@@ -66,20 +92,20 @@
     const drops = MOB_SPECS[species]?.drops ?? [];
     return drops.map(({ id, min, max }) => ({
       id, count: Math.min(max, min + Math.floor(rng() * (max - min + 1)))
-    }));
+    })).filter(stack => stack.count > 0);
   }
 
   // The caller decrements mob.attackCooldown by dt, resetting it to the species interval on hit.
   function computeHostileAction(mob, playerPos, dt = 0) {
     const spec = MOB_SPECS[mob.species];
     const action = { chasing: false, yaw: mob.yaw ?? 0, hit: false, damage: 0, knockback: [0, 0, 0], cause: null };
-    if (!spec?.hostile || mob.hp <= 0) return action;
+    if (!spec?.hostile || mob.hp <= 0 || (spec.neutral && !mob.provoked)) return action;
     const dx = playerPos[0] - mob.x, dy = playerPos[1] - mob.y, dz = playerPos[2] - mob.z;
     const distance = Math.hypot(dx, dy, dz);
     if (distance > spec.aggroRange) return action;
     if (dx || dz) action.yaw = Math.atan2(dx, -dz);
-    action.chasing = distance > spec.attackRange;
-    if (!action.chasing && (mob.attackCooldown ?? 0) <= dt) {
+    action.chasing = distance > (spec.ranged ? 9 : spec.attackRange);
+    if (!spec.fuseTime && distance <= spec.attackRange && (mob.attackCooldown ?? 0) <= dt) {
       action.hit = true;
       action.damage = spec.attackDamage;
       action.knockback = knockback(dx, dz, BASE_KNOCKBACK);
@@ -90,6 +116,6 @@
 
   game.Combat = {
     BASE_HAND_DAMAGE, BASE_COOLDOWN, CRIT_MULTIPLIER, BASE_KNOCKBACK, KNOCKBACK_UP,
-    getWeaponStats, isCriticalHit, resolveAttack, MOB_SPECS, getMobDrops, computeHostileAction
+    getWeaponStats, isCriticalHit, resolveAttack, knockback, MOB_SPECS, getMobDrops, computeHostileAction
   };
 })(globalThis.window ?? globalThis);

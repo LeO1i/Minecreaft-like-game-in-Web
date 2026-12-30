@@ -38,7 +38,7 @@
     reset(world) {
       this.clear();
       this.world=world;
-      this.post('reset',{seed:world.seedText});
+      this.post('reset',{seed:world.seedText,dimension:world.dimension});
       if (this.enabled) this.syncChunks();
     }
 
@@ -47,7 +47,7 @@
         if (this.synced.get(key)===chunk.data) continue;
         const data=chunk.data.slice().buffer, fluid=chunk.fluid.slice().buffer;
         this.synced.set(key,chunk.data);
-        this.post('syncChunk',{seed:this.world.seedText,cx:chunk.cx,cz:chunk.cz,data,fluid},[data,fluid]);
+        this.post('syncChunk',{seed:this.world.seedText,dimension:this.world.dimension,cx:chunk.cx,cz:chunk.cz,data,fluid},[data,fluid]);
       }
     }
 
@@ -57,7 +57,7 @@
       const edits=Array.from(world.edits.get(key) || [],([i,[id,l]])=>[i,id,l]);
       this.pendingGenerate.add(key);
       this.jobs.set('generated:'+key,++this.jobId);
-      this.post('generate',{cx,cz,seed:world.seedText,edits,jobId:this.jobId});
+      this.post('generate',{cx,cz,seed:world.seedText,dimension:world.dimension,edits,jobId:this.jobId});
     }
 
     /** @param {ChunkData} chunk */

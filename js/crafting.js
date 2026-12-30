@@ -15,11 +15,25 @@
     RECIPES.push({ type: 'shaped', pattern, ingredients: counts(pattern.flat()), result: createStack(output, count) });
   }
 
-  RECIPES.push({ type: 'shapeless', ingredients: counts([I.WOOD]), result: createStack(I.PLANKS, 4) });
+  function shapeless(ids,output,count=1) {
+    RECIPES.push({type:'shapeless',ingredients:counts(ids),result:createStack(output,count)});
+  }
+  shapeless([I.WOOD],I.PLANKS,4);
   const p = I.PLANKS, c = I.COBBLESTONE, s = I.STICK;
   shaped([[p], [p]], s, 4);
+  shaped([[I.COAL], [I.STICK]], I.TORCH, 4);
   shaped([[p, p], [p, p]], I.CRAFTING_TABLE);
   shaped([[c, c, c], [c, null, c], [c, c, c]], I.FURNACE);
+  shaped([[p,p,p],[p,null,p],[p,p,p]],I.CHEST);
+  shaped([[I.WOOL,I.WOOL,I.WOOL],[p,p,p]],I.BED);
+  shaped([[I.IRON_INGOT,null,I.IRON_INGOT],[null,I.IRON_INGOT,null]],I.BUCKET);
+  shaped([[null,s,I.STRING],[s,null,I.STRING],[null,s,I.STRING]],I.BOW);
+  shaped([[I.GRAVEL],[s],[I.STRING]],I.ARROW,4);
+  shapeless([I.IRON_INGOT,I.GRAVEL],I.FLINT_AND_STEEL);
+  shapeless([I.BLAZE_ROD],I.BLAZE_POWDER,2);
+  shapeless([I.ENDER_PEARL,I.BLAZE_POWDER],I.EYE_OF_ENDER);
+  shaped([[I.NETHERRACK,I.NETHERRACK],[I.NETHERRACK,I.NETHERRACK]],I.NETHER_BRICKS,4);
+  shaped([[I.END_STONE,I.EYE_OF_ENDER,I.END_STONE],[I.OBSIDIAN,I.OBSIDIAN,I.OBSIDIAN]],I.END_PORTAL_FRAME,3);
   shaped([[I.SAND, I.SAND], [I.SAND, I.SAND]], I.GLASS);
   for (const [tier, m] of [['WOOD', p], ['STONE', c], ['IRON', I.IRON_INGOT], ['DIAMOND', I.DIAMOND], ['GOLD',I.GOLD_INGOT]]) {
     shaped([[m, m, m], [null, s, null], [null, s, null]], I[`${tier}_PICKAXE`]);
@@ -36,6 +50,7 @@
   }
 
   const SMELTING_RECIPES = {
+    [I.NETHERRACK]:I.NETHER_BRICKS,
     [I.COPPER_ORE]: I.COPPER_INGOT,
     [I.IRON_ORE]: I.IRON_INGOT, [I.GOLD_ORE]: I.GOLD_INGOT,
     [I.SAND]: I.GLASS, [I.COBBLESTONE]: I.STONE, [I.WOOD]: I.COAL,

@@ -7,9 +7,9 @@
       const key=`${cx},${cz}`;
       if (worldRev<revision) return;
       if (type==='reset' || (['generate','syncChunk'].includes(type) &&
-          (revision!==worldRev || world?.seedText!==seed))) {
+          (revision!==worldRev || (seed!==undefined && world?.seedText!==seed) || (msg.dimension && msg.dimension!==world?.dimension)))) {
         revision=worldRev;
-        world=new game.World(seed);
+        world=new game.World(seed,msg.dimension);
       }
       if (!world || revision!==worldRev) return;
       if (type==='generate') {

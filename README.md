@@ -49,10 +49,12 @@ The bundled pixel art uses Minecraft 1.20 texture filenames. Official Minecraft 
 Run the full suite, including the bundled SQLite engine:
 
 ```sh
-node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hunger.test.cjs tests/drops-weather.test.cjs tests/textures.test.cjs tests/player-interactions.test.cjs tests/worker-ui.test.cjs tests/audio-modular.test.cjs
+node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hunger.test.cjs tests/drops-weather.test.cjs tests/textures.test.cjs tests/player-interactions.test.cjs tests/worker-ui.test.cjs tests/audio-modular.test.cjs tests/caves-biomes-torches.test.cjs tests/chests-beds-buckets.test.cjs tests/creepers-ranged.test.cjs tests/sneak-creative-qol.test.cjs
 ```
 
 ## Controls
+
+Each world starts in Survival and remembers its mode. In Creative, press **E** to search the catalog, click an item for a full stack, or Shift-click to send it straight to inventory. Use **Trash / Clear cursor** to discard a carried stack. Blocks break instantly, building supplies and bow shots are unlimited, and hostile mobs ignore you.
 
 | Input | Action |
 | --- | --- |
@@ -60,7 +62,13 @@ node --test tests/regressions.cjs tests/items-crafting.test.cjs tests/combat-hun
 | F5 / V | Cycle first person, third person from behind, and third person from the front. Aim and interaction reach stay tied to the player. |
 | W / A / S / D | Move |
 | Space | Jump or swim up |
-| Left Shift | Hold while moving to sprint |
+| Shift | Sneak slowly and stop at ledges; descend while flying |
+| Ctrl or double-tap W | Sprint (keep W held after the second tap) |
+| G or F4 | Switch between Survival and Creative, also available in the menu |
+| Double-tap Space | Toggle Creative flight. Hold Space to rise, Shift to descend, or touch down to land. |
+| F3 | Toggle debug HUD with coordinates, chunk, biome, mode, facing, FPS and entity count |
+| Middle click | Pick block: select it on the hotbar, swap it in from the backpack, or create a stack in Creative |
+| Shift-click | Transfer stacks between hotbar and backpack or an open chest; equip armor when its slot is free |
 | Left click | Hold to mine a block, or click to attack a nearby creature |
 | Right click | Use a crafting table or furnace, eat held food, or place a block |
 | 1–9 or mouse wheel | Select a hotbar slot |

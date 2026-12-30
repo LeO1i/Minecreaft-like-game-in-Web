@@ -87,6 +87,18 @@
     return game.createStack(stack.id,Math.min(stack.count,def.maxStack),wear);
   }
 
+  function cleanChests(raw) {
+    /** @type {WorldSnapshot['chests']} */
+    const chests={};
+    if (!raw || typeof raw!=='object' || Array.isArray(raw)) return chests;
+    for (const [key,slots] of Object.entries(raw)) {
+      if (/^-?\d+,-?\d+,-?\d+$/.test(key) && Array.isArray(slots)) {
+        chests[key]=Array.from({length:27},(_,i)=>cleanStack(slots[i]));
+      }
+    }
+    return chests;
+  }
+
   function cleanArmor(armor) {
     return game.ARMOR_SLOTS.map((slot,i)=>{
       const stack=cleanStack(armor?.[i]);
@@ -103,6 +115,7 @@
     drops.push(drop);
   }
 
+  /** @returns {WorldSnapshot|null} */
   function sanitizeSnapshot(raw, expectedSeed) {
     if (!raw || typeof raw !== 'object' || (raw.version !== VERSION && raw.version !== 1)) return null;
     const seed = normalizeSeed(raw.seed === undefined ? expectedSeed : raw.seed);
@@ -120,6 +133,7 @@
         player = {
           ...(raw.player.hunger!=null ? game.Hunger.createState(raw.player) : {}),
           position: [pos[0], pos[1], pos[2]],
+          ...(isValidPlayerPosition(raw.player.bedSpawn) ? {bedSpawn:[...raw.player.bedSpawn]} : {}),
           yaw: raw.player.yaw,
           hp: isFiniteNumber(raw.player.hp) ? game.clamp(raw.player.hp,0,20) : 20,
           pitch: Math.max(-1.55, Math.min(1.55, raw.player.pitch))
@@ -136,6 +150,16 @@
       if (entities.size===20) break;
     }
     const survival={};
+    const dimension=raw.dimension==='nether'||raw.dimension==='end'?raw.dimension:'overworld';
+    /** @type {WorldSnapshot['dimensionEdits']} */
+    const dimensionEdits={};
+    /** @type {WorldSnapshot['dimensionChests']} */
+    const dimensionChests={};
+    for (const name of ['overworld','nether','end']) {
+      const active=name===dimension;
+      dimensionEdits[name]=sanitizeEdits(raw.dimensionEdits?.[name]??(active?raw.edits:null),raw.version===1?LEGACY_Y_OFFSET:0);
+      dimensionChests[name]=cleanChests(raw.dimensionChests?.[name]??(active?raw.chests:null));
+    }
     if (Array.isArray(raw.armor)) survival.armor=cleanArmor(raw.armor);
     if (Array.isArray(raw.inventory)) survival.inventory=Array.from({length:36},(_,i)=>cleanStack(raw.inventory[i]));
     if (raw.weather) survival.weather=new game.WeatherSystem(raw.weather).exportState();
@@ -163,8 +187,10 @@
       savedAt,
       playSeconds,
       selected,
+      gameMode:raw.gameMode==='creative'?'creative':'survival',
       player,
-      edits: sanitizeEdits(raw.edits, raw.version === 1 ? LEGACY_Y_OFFSET : 0)
+      dimension,dimensionEdits,dimensionChests,dragonDefeated:raw.dragonDefeated===true,
+      edits:dimensionEdits[dimension],chests:dimensionChests[dimension]
     };
   }
 
@@ -512,8 +538,9 @@
       try { extra=JSON.parse(this.rows('SELECT value FROM meta WHERE key=?','survival:'+seed)[0]?.[0] ?? '{}'); }
       catch { /* Recover the base world if supplementary data is corrupt. */ }
       return sanitizeSnapshot({version:VERSION,seed,savedAt,playSeconds,selected,hotbar,entities,edits,
+        dimension:extra?.dimension,dragonDefeated:extra?.dragonDefeated,dimensionEdits:extra?.dimensionEdits,dimensionChests:extra?.dimensionChests,
         inventory:extra?.inventory,armor:extra?.armor,weather:extra?.weather,dayPhase:extra?.dayPhase,drops:extra?.drops,
-        player:{...extra?.vitals,position:[x,y,z],yaw,pitch,hp}},seed);
+        gameMode:extra?.gameMode,chests:extra?.chests,player:{...extra?.vitals,bedSpawn:extra?.bedSpawn,position:[x,y,z],yaw,pitch,hp}},seed);
     }
     revision(seed) {
       const saved = this.rows('SELECT saved_at FROM worlds WHERE seed=?',seed)[0]?.[0] || 0;
@@ -574,9 +601,15 @@
       this.db.run('DELETE FROM meta WHERE key=?',['deleted:'+seed]);
       const p = s.player;
       const vitals=p?.hunger!=null ? game.Hunger.createState(p) : undefined;
-      if (s.inventory || s.armor || s.weather || s.dayPhase!=null || s.drops || vitals) {
+      if (s.dimension || s.gameMode==='creative' || s.chests || p?.bedSpawn || s.inventory || s.armor || s.weather || s.dayPhase!=null || s.drops || vitals) {
+        // The active dimension still uses block_edits and the original chest field.
+        const dimensionEdits={...s.dimensionEdits}, dimensionChests={...s.dimensionChests};
+        delete dimensionEdits[s.dimension];
+        delete dimensionChests[s.dimension];
         this.db.run('INSERT INTO meta VALUES (?,?)',['survival:'+seed,
-          JSON.stringify({inventory:s.inventory,armor:s.armor,weather:s.weather,dayPhase:s.dayPhase,drops:s.drops,vitals})]);
+          JSON.stringify({gameMode:s.gameMode,chests:s.chests,bedSpawn:p?.bedSpawn,inventory:s.inventory,armor:s.armor,
+            dimension:s.dimension,dragonDefeated:s.dragonDefeated,dimensionEdits,dimensionChests,
+            weather:s.weather,dayPhase:s.dayPhase,drops:s.drops,vitals})]);
       }
       this.db.run('INSERT INTO worlds VALUES (?,?,?,?,?,?,?,?,?,?,?)',[seed,s.savedAt,s.playSeconds,s.selected,JSON.stringify(s.hotbar),
         ...(p?.position||[null,null,null]),p?.yaw??null,p?.pitch??null,p?.hp??20]);
@@ -638,12 +671,19 @@
   }
 
   class GameState {
-    /** @param {{seed?:string, selected?:number, playSeconds?:number, savedAt?:number, restored?:boolean}} options */
-    constructor({ seed, selected = 1, playSeconds = 0, savedAt = null, restored = false } = {}) {
+    /** @param {Partial<WorldSnapshot> & {restored?:boolean}} options */
+    constructor({ seed, dimension='overworld',dragonDefeated=false,dimensionEdits={},dimensionChests={},chests={},gameMode='survival', selected = 1, playSeconds = 0, savedAt = null, restored = false } = {}) {
+      /** @type {GameMode} */
+      this.gameMode=gameMode==='creative'?'creative':'survival';
       /** @type {typeof PHASES[keyof typeof PHASES]} */
       this.phase = PHASES.MENU;
       /** @type {WorldSnapshot['inventory']} */
       this.inventory=undefined;
+      this.dimension=dimension;
+      this.dragonDefeated=dragonDefeated;
+      this.dimensionEdits={...dimensionEdits};
+      this.dimensionChests={...dimensionChests};
+      this.chests=this.dimensionChests[dimension]??chests;
       /** @type {WorldSnapshot['armor']} */
       this.armor=undefined;
       this.seed = normalizeSeed(seed);
@@ -698,16 +738,48 @@
       }
     }
 
+    switchDimension(world,player,destination,respawning=false) {
+      const from=this.dimension;
+      this.dimensionEdits[from]=world.exportEdits();
+      this.dimensionChests[from]=this.chests;
+      const next=new game.World(this.seed,destination);
+      next.importEdits(this.dimensionEdits[destination],true);
+      let position;
+      if (respawning) {
+        // Player.respawn resolves the bed in the restored Overworld.
+        position=player.position;
+      } else if (destination==='nether' || from==='nether') {
+        const scale=destination==='nether'?1/8:8;
+        position=next.portalArrival(player.position[0]*scale,player.position[2]*scale);
+      } else if (destination==='overworld' && player.bedSpawn) {
+        const [x,y,z]=player.bedSpawn.map(Math.floor);
+        next.load(game.chunkCoord(x),game.chunkCoord(z));
+        if (next.getBlock(x,y,z)===game.BED && !next.isSolid(x,y+1,z) && !next.isSolid(x,y+2,z)) position=[...player.bedSpawn];
+      }
+      this.dimension=destination;
+      this.chests=this.dimensionChests[destination]??{};
+      Object.assign(player,{position:position??next.spawn(),vx:0,vz:0,verticalSpeed:0,fallDistance:0,grounded:false,
+        portalCooldown:3,portalTimer:0,insidePortal:true,voidTime:0});
+      return next;
+    }
+
     /** @returns {WorldSnapshot} */
     snapshot(world, player, animals, weather, drops) {
+      const edits=world.exportEdits(),chests=cleanChests(this.chests);
       return {
+        dimension:this.dimension,
+        dragonDefeated:this.dragonDefeated,
+        dimensionEdits:{...this.dimensionEdits,[this.dimension]:edits},
+        dimensionChests:{...this.dimensionChests,[this.dimension]:chests},
         version: VERSION,
         seed: this.seed,
         savedAt: Date.now(),
         playSeconds: Math.round(this.playSeconds * 10) / 10,
         selected: this.selected,
+        gameMode:this.gameMode,
         hotbar:[...this.hotbar],
         inventory:this.inventory?.map(stack=>stack && {...stack}),
+        chests,
         armor:cleanArmor(this.armor??player.armor),
         weather:weather?.exportState(),
         dayPhase:weather?.exportDayPhase?.(),
@@ -716,11 +788,13 @@
         player: {
           ...player.hunger,
           hp:player.hp,
-          position: [...player.position],
+          // Save void falls at the world boundary so validation retains HP and the bed spawn.
+          position: [player.position[0],Math.max(MIN_Y,player.position[1]),player.position[2]],
+          ...(player.bedSpawn ? {bedSpawn:[...player.bedSpawn]} : {}),
           yaw: player.yaw,
           pitch: player.pitch
         },
-        edits: world.exportEdits()
+        edits
       };
     }
   }

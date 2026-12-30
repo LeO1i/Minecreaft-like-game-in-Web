@@ -98,6 +98,11 @@
         stateSaved.textContent = 'Not saved';
       }
       const contextLost = state.phase === PHASES.LOST || transitioning;
+      const modeButton=byId('toggle-gamemode');
+      if (modeButton) {
+        modeButton.disabled=contextLost;
+        modeButton.textContent=state.gameMode==='creative'?'Mode: Creative':'Mode: Survival';
+      }
       if (importButton) importButton.disabled=contextLost || !storageAvailable;
       if (exportButton) exportButton.disabled=contextLost;
       renderWorlds(state,contextLost);
@@ -122,7 +127,7 @@
   function createHudController({window,document,audio,scheduleSave,stopMining,onClose}) {
     const game=window.VoxelCraft;
     const {PHASES,WATER,clamp}=game;
-    let state,player,drops,handState,renderer;
+    let state,player,drops,handState,renderer,world,animals;
     const crosshair = document.querySelector('#crosshair');
     const hotbar = document.querySelector('#hotbar');
     const selectedBlock = document.querySelector('#selected-block');
@@ -142,7 +147,7 @@
     const cameraStatus=byId('camera-status');
     const timeStatus=byId('time-status'), tooltip=byId('slot-tooltip');
     const cameraLabels={first:'1st Person','third-back':'3rd Back','third-front':'3rd Front'};
-    let station=0,grid=[],cursorStack=null,cursorOrigin=null,rightDrag=null;
+    let station=0,grid=[],chest=null,cursorStack=null,cursorOrigin=null,rightDrag=null;
     const cursorIcon=byId('drag-cursor'), armorMeter=byId('armor');
     meter(armorMeter,'🛡︎');
     document.addEventListener('contextmenu',event=>{if (!picker.hidden) event.preventDefault();});
@@ -208,12 +213,18 @@
       select(state.selected,false);
       scheduleSave();
     }
-    function openPicker(id=0) {
+    function openPicker(id=0,chestKey=null) {
       dragActive=pendingPickerRefresh=false;
       station=id;
+      chest=id===I.CHEST ? (state.chests[chestKey] ??= Array(27).fill(null)) : null;
+      byId('chest').hidden=!chest;
+      const catalog=!id && state.gameMode==='creative';
+      byId('creative-catalog').hidden=!catalog;
+      byId('workbench').hidden=!!chest || catalog;
+      if (catalog) renderCatalog();
       showBook(false);
       cursorStack=cursorOrigin=rightDrag=null;
-      grid=Array(id===I.FURNACE?2:id===I.CRAFTING_TABLE?9:4).fill(null);
+      grid=Array(chest?0:id===I.FURNACE?2:id===I.CRAFTING_TABLE?9:4).fill(null);
       picker.hidden=false;
       crosshair.hidden=true;
       audio.pause();
@@ -247,6 +258,7 @@
     function releasePicker() {
       if (tooltip) tooltip.hidden=true;
       returnContents(state.inventory,spill);
+      chest=null;
       grid=[];
       cursorStack=cursorOrigin=rightDrag=null;
       cursorIcon.hidden=true;
@@ -310,13 +322,54 @@
       return lines.join('\n');
     }
 
+    const catalogSearch=byId('creative-search'), catalogFilter=byId('creative-filter');
+    function renderCatalog() {
+      const list=byId('creative-items'), query=catalogSearch.value?.trim().toLowerCase() || '';
+      const category=catalogFilter.value || 'All';
+      list.textContent='';
+      for (const def of Object.values(game.ITEM_DEFS)) {
+        const group=def.isBlock?'Blocks':def.tool?'Tools':def.armor?'Armor':def.food?'Food':'Materials';
+        if ((category!=='All' && category!==group) || !def.name.toLowerCase().includes(query)) continue;
+        const b=document.createElement('button');
+        paint(b,createStack(def.id));
+        b.onclick=event=>{
+          const stack=createStack(def.id,def.maxStack);
+          if (event?.shiftKey) {
+            const remaining=addItemToSlots(state.inventory,stack);
+            changed();
+            renderPicker();
+            if (remaining) byId('craft-note').textContent='Inventory full.';
+            return;
+          }
+          if (cursorStack) {
+            byId('craft-note').textContent='Place or clear the carried stack first.';
+            return;
+          }
+          positionCursor(event);
+          cursorStack=stack;
+          cursorOrigin=null;
+          renderPicker();
+        };
+        list.append(b);
+      }
+      if (!list.children.length) list.textContent='No matching items.';
+    }
+    catalogSearch.oninput=catalogFilter.onchange=renderCatalog;
+    byId('creative-trash').onclick=()=>{
+      cursorStack=cursorOrigin=rightDrag=null;
+      changed();
+      renderPicker();
+    };
+
     function populatePicker() {
       if (tooltip) tooltip.hidden=true;
       const inv=state.inventory, furnace=station===I.FURNACE, size=station===I.CRAFTING_TABLE?3:2;
-      byId('station').textContent=getItemDef(station)?.name??'Survival inventory';
-      byId('instructions').textContent='Click to move a stack. Right-click to split. Right-drag to place one per slot.';
-      byId('craft-note').textContent=cursorStack ? `Carrying: ${cursorStack.count} × ${getItemDef(cursorStack.id).name}` : 'Click the output to collect it.';
-      for (const id of ['belt','backpack','grid','output','choices','armor-slots']) byId(id).textContent='';
+      const catalog=!station && state.gameMode==='creative';
+      byId('station').textContent=catalog?'Creative Catalog':getItemDef(station)?.name??'Survival inventory';
+      byId('instructions').textContent=catalog?'Click for a full stack. Shift-click to add it to your inventory.':'Click to move. Shift-click to transfer. Right-click to split. Right-drag to place one per slot.';
+      byId('craft-note').textContent=cursorStack ? `Carrying: ${cursorStack.count} × ${getItemDef(cursorStack.id).name}` : chest || catalog ? '' : 'Click the output to collect it.';
+      for (const id of ['belt','backpack','grid','output','choices','armor-slots','chest']) byId(id).textContent='';
+      const slotsFor=kind=>kind==='armor' ? state.armor : kind==='chest' ? chest : kind==='grid' ? grid : inv;
       const button=(parent,stack,action,number)=>{
         const b=document.createElement('button');
         paint(b,stack,number);
@@ -383,20 +436,20 @@
             } else return;
           }
         } else {
-          const equipment=kind==='armor', slots=equipment ? state.armor : inv;
+          const equipment=kind==='armor', slots=slotsFor(kind);
           if (equipment && !accepts(index,cursorStack)) return;
           const target=slots[index];
           if (!cursorStack) {
             if (!target || draggingAcross) return;
             const {taken,remaining}=right ? game.splitStackHalf(target) : {taken:target,remaining:null};
             cursorStack=taken;
-            cursorOrigin=equipment ? null : index;
+            cursorOrigin=kind==='inv' ? index : null;
             slots[index]=remaining;
-            if (!equipment) unreserve(index);
+            if (kind==='inv') unreserve(index);
           } else {
             const move=right && (!equipment || draggingAcross) ? game.placeOneFromCursor(cursorStack,target) : game.swapOrMergeCursor(cursorStack,target);
             if (!move.placed && !move.changed) return;
-            if (!equipment && target && (target.id!==cursorStack.id || target.durability!=null)) unreserve(index);
+            if (kind==='inv' && target && (target.id!==cursorStack.id || target.durability!=null)) unreserve(index);
             cursorStack=move.cursor;
             slots[index]=move.target;
           }
@@ -406,10 +459,34 @@
         renderPicker();
         return true;
       }
+      function quickTransfer(kind,index) {
+        const source=slotsFor(kind), stack=source[index];
+        if (stack==null) return;
+        if (kind==='grid' && Number.isInteger(stack)) {
+          // A drag reservation still lives in its inventory slot.
+          source[index]=null;
+        } else {
+          const armorIndex=game.ARMOR_SLOTS.indexOf(getItemDef(stack.id).armor?.slot);
+          let left=0;
+          if (!chest && armorIndex>=0 && !state.armor[armorIndex]) {
+            state.armor[armorIndex]=stack;
+          } else if (!chest && kind==='inv') {
+            const start=index<9?9:0, destination=inv.slice(start,start?36:9);
+            left=addItemToSlots(destination,stack);
+            inv.splice(start,destination.length,...destination);
+          } else left=addItemToSlots(chest && kind!=='chest'?chest:inv,stack);
+          if (left===stack.count) return;
+          source[index]=left?{...stack,count:left}:null;
+          if (kind==='inv') unreserve(index);
+        }
+        changed();
+        renderPicker();
+      }
       function draggable(b,kind,index,stack) {
         const key=b.dataset.focusKey;
         b.onclick=event=>{
           positionCursor(event);
+          if (event?.shiftKey) return quickTransfer(kind,index);
           interact(kind,index,false);
         };
         b.addEventListener('mousedown',event=>{
@@ -449,9 +526,8 @@
           event.preventDefault();
           const {kind:origin,index:from}=dragPayload;
           clearDrag(false); // Refresh once after applying the drop.
+          const src=slotsFor(origin), dst=slotsFor(kind);
           if (origin==='armor' || kind==='armor') {
-            const src=origin==='armor' ? state.armor : origin==='inv' ? inv : grid;
-            const dst=kind==='armor' ? state.armor : kind==='inv' ? inv : grid;
             const incoming=origin==='grid' ? cells[from] : src[from];
             const outgoing=kind==='grid' ? cells[index] : dst[index];
             if ((origin!=='armor' || accepts(from,outgoing)) && (kind!=='armor' || accepts(index,incoming))) {
@@ -461,6 +537,13 @@
               if (origin==='inv') unreserve(from);
               [src[from],dst[index]]=[outgoing,incoming];
               changed();
+            }
+          } else if (origin==='chest' || kind==='chest') {
+            if (src!==dst || from!==index) {
+              const move=game.swapOrMergeCursor(src[from],dst[index]);
+              src[from]=move.cursor;
+              dst[index]=move.target;
+              if (move.changed) changed();
             }
           } else if (origin==='inv' && kind==='inv') {
             if (game.moveInventorySlot(inv,from,index,grid).moved) changed();
@@ -491,6 +574,11 @@
         b.setAttribute('aria-label',`${label}: ${stack ? b.title : 'Empty'}`);
         draggable(b,'armor',i,stack);
       });
+      if (catalog) return;
+      if (chest) {
+        chest.forEach((stack,i)=>draggable(button('chest',stack,null),'chest',i,stack));
+        return;
+      }
       byId('grid').style.setProperty('--cols',furnace?1:size);
       const cells=grid.map(i=>Number.isInteger(i)?createStack(inv[i].id,1,inv[i].durability):i);
       grid.forEach((idx,k)=>{
@@ -504,7 +592,7 @@
       renderBook(inv,station);
       const choices=byId('choices');
       if (furnace) {
-        choices.textContent='Top: ore, raw meat, wood, sand or cobblestone. Bottom: one coal, wood, plank or stick.';
+        choices.textContent='Top: ore, raw meat, wood, sand or cobblestone. Bottom: coal, wood, plank, stick or lava bucket.';
         return;
       }
       const recipes=Crafting.listCraftable(inv,size);
@@ -678,7 +766,33 @@
       cursorIcon.style.left=event.clientX+'px';
       cursorIcon.style.top=event.clientY+'px';
     }
-    function updateHud({camera,weather,eyeLiquid,cooldown}) {
+    const debug=byId('debug-hud');
+    let debugging=false, fps=0;
+    function toggleDebug() {
+      debugging=!debugging;
+      debug.hidden=!debugging;
+      if (debugging) updateDebug();
+    }
+    function updateDebug() {
+      const [x,,z]=player.position;
+      const facing=['North','East','South','West'][Math.round(player.yaw*2/Math.PI)&3];
+      const mode=state.gameMode==='creative'?'Creative':'Survival';
+      const motion=player.flying?' · Flying':player.sneaking?' · Sneaking':'';
+      debug.textContent=[`XYZ: ${player.position.map(n=>n.toFixed(1)).join(', ')}`,
+        `Dimension: ${game.dimensionNames[world.dimension]??'Overworld'}`,
+        `Chunk: ${game.chunkCoord(x)}, ${game.chunkCoord(z)}`,`Biome: ${world.biomeAt(Math.floor(x),Math.floor(z))}`,
+        `Mode: ${mode}${motion}`,`Facing: ${facing}`,`FPS: ${Math.round(fps)}`,`Entities: ${animals.entities.length}`].join('\n');
+    }
+    const bossBar=byId('boss-bar'),bossHealth=byId('boss-health');
+    function updateHud({camera,weather,eyeLiquid,cooldown,dt}) {
+      if (bossBar) {
+        const dragon=animals?.entities.find(e=>e.species==='ender_dragon' && e.hp>0);
+        bossBar.hidden=!dragon;
+        if (dragon) bossHealth.value=dragon.hp;
+      }
+      if (dt>0) fps=fps ? fps*.9+.1/dt : 1/dt;
+      if (debugging) updateDebug();
+      byId('vitals').hidden=player.gameMode==='creative';
       const cameraLabel=cameraLabels[camera.mode]+' · F5/V';
       if (cameraStatus.textContent!==cameraLabel) cameraStatus.textContent=cameraLabel;
       const timeLabel=weather.getTimeLabel()+' · N';
@@ -706,10 +820,10 @@
       };
     }
     function bind(session) {
-      ({state,player,drops,handState}=session);
+      ({state,player,drops,handState,world,animals}=session);
       setRenderer(session.renderer);
     }
-    return {bind,setRenderer,updateHud,updateRuntime,toggleMute,toggleHint,select,changed,openPicker,closePicker,releasePicker,returnContents,
+    return {bind,setRenderer,updateHud,updateRuntime,toggleDebug,toggleMute,toggleHint,select,changed,openPicker,closePicker,releasePicker,returnContents,
       paintSlot:paint,formatItemTooltip:describe,positionCursor,endDrag:()=>{rightDrag=null;}};
   }
   window.VoxelCraft.createHudController=createHudController;

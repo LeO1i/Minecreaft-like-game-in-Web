@@ -60,14 +60,16 @@ test('knockback normalizes horizontally and handles overlapping positions', () =
   assert.deepEqual(attack({ targetPos: [2, 9, 1] }).knockback, [0, 4.2, 0]);
 });
 
-test('all seven species drop the expected stack at both ends of the range', () => {
+test('all species drop the expected stacks at both ends of the range', () => {
   for (const [species, id, max] of [
     ['cow', 121, 3], ['pig', 123, 3], ['chicken', 125, 1], ['sheep', 105, 2],
-    ['zombie', 127, 2], ['skeleton', 106, 2], ['spider', 107, 2]
+    ['zombie', 127, 2], ['creeper', 108, 2], ['spider', 107, 2]
   ]) {
     assert.deepEqual(C.getMobDrops(species, () => 0), [{ id, count: 1 }]);
     assert.deepEqual(C.getMobDrops(species, () => 0.999), [{ id, count: max }]);
   }
+  assert.deepEqual(C.getMobDrops('skeleton', () => 0), [{ id: 106, count: 1 }]);
+  assert.deepEqual(C.getMobDrops('skeleton', () => .999), [{ id: 106, count: 2 }, { id: 180, count: 2 }]);
   assert.deepEqual(C.getMobDrops('cow', () => 0.5), [{ id: 121, count: 2 }]);
   assert.deepEqual(C.getMobDrops('unknown'), []);
 });

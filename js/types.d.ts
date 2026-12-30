@@ -1,10 +1,11 @@
 interface BlockDef {
+  portal?: 'nether'|'end';
   name: string; solid: boolean; gravity?: boolean; emissive?: boolean; unbreakable?: boolean; top?: number; side?: number; bottom?: number;
-  liquid?: 'water' | 'lava'; maxLevel?: number; translucent?: boolean;
+  liquid?: 'water' | 'lava'; maxLevel?: number; translucent?: boolean; torch?: boolean; bed?: boolean;
 }
 interface ItemStack { id: number; count: number; durability?: number }
 interface ItemDef {
-  id: number; name: string; maxStack: number; isBlock?: boolean; fuelTime?: number;
+  id: number; name: string; maxStack: number; isBlock?: boolean; fuelTime?: number; bucketFluid?: number;
   food?: { hunger: number; saturation: number };
   tool?: { category: string; tier: number; speed: number; damage: number; durability: number };
   armor?: { slot: string; defense: number; durability: number };
@@ -20,10 +21,16 @@ interface CameraState {
   yaw: number; pitch: number; distance: number;
 }
 interface Atmosphere { sky: number[]; fogNear: number; fogFar: number; sunDirection: number[] }
+type GameMode = 'survival' | 'creative';
 interface WorldSnapshot {
-  version: number; seed: string; savedAt: number; playSeconds: number; selected: number;
+  dragonDefeated?: boolean;
+  dimension?: 'overworld'|'nether'|'end';
+  dimensionEdits?: Record<string,WorldSnapshot['edits']>;
+  dimensionChests?: Record<string,WorldSnapshot['chests']>;
+  version: number; seed: string; savedAt: number; playSeconds: number; selected: number; gameMode?: GameMode;
   hotbar: number[]; inventory?: (ItemStack|null)[]; armor?: (ItemStack|null)[];
-  player: { position: number[]; hp: number; yaw: number; pitch: number };
+  chests?: Record<string,(ItemStack|null)[]>;
+  player: { position: number[]; hp: number; yaw: number; pitch: number; bedSpawn?: number[] };
   edits: Record<string,number[][]>; dayPhase?: number; weather?: object; entities: object[]; drops?: object[];
 }
 type WorldRecord = (WorldSnapshot & {deletedAt?: never}) | {deletedAt: number; savedAt?: never};
@@ -33,6 +40,7 @@ interface Recipe {
   ingredients: Map<number,number>; result: ItemStack;
 }
 interface ChunkJob {
+  dimension?: string;
   type: 'reset'|'generate'|'syncChunk'|'patch'|'mesh'|'unload'; worldRev: number;
   seed?: string; jobId?: number; cx?: number; cz?: number; meshRev?: number;
   data?: ArrayBuffer; fluid?: ArrayBuffer; edits?: number[][]; updates?: number[][];

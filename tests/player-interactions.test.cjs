@@ -417,7 +417,7 @@ test('hand poses distinguish actions, walk and equip; sprint advances gait faste
   const p=new V.Player([5,1,5]),keys=new Set(['KeyW']);
   p.step(world,keys);
   const walk=p.walkPhase;
-  keys.add('ShiftLeft');
+  keys.add('ControlLeft');
   p.step(world,keys);
   assert(p.walkPhase>2*walk && walk>0);
   const bob=p.walkBob,phase=p.walkPhase;
