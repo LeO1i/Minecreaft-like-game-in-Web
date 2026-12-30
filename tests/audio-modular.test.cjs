@@ -268,20 +268,29 @@ test('HUD and menu explain sync, local and session-only modes and clear on recov
   }
 });
 
-test('Escape resumes gameplay from the pause menu without resuming from title or immediately on pause',()=>{
+test('Escape resumes gameplay from the pause menu without conflicting with inputs or title menu',()=>{
   const {get,key,state,document}=ui();
-  let clicks=0;
-  const play=get('play');
-  play.click=()=>{clicks++;};
+  let locks=0,blurred=0;
+  const play=get('play'),canvas=get('game-canvas');
+  canvas.requestPointerLock=()=>{locks++;};
   get('overlay').hidden=false;
   document.pointerLockElement=null;
   state.setPhase(V.PHASES.MENU);
   key('Escape');
-  assert.equal(clicks,0);
+  assert.equal(locks,0);
   state.setPhase(V.PHASES.PAUSED);
+  document.keydown({code:'Escape',preventDefault(){},target:{tagName:'INPUT',blur(){blurred++;}}});
+  assert.equal(blurred,1);assert.equal(locks,0);
   key('Escape');
-  assert.equal(clicks,1);
+  assert.equal(locks,1);
+  assert.equal(state.phase,V.PHASES.PLAYING);
+  assert.equal(get('overlay').hidden,true);
+  document.pointerlockerror?.();
+  assert.equal(get('status').textContent,'');
+  key('Escape');
+  assert.equal(state.phase,V.PHASES.PAUSED);
+  assert.equal(get('overlay').hidden,false);
   play.disabled=true;
   key('Escape');
-  assert.equal(clicks,1);
+  assert.equal(locks,1);
 });

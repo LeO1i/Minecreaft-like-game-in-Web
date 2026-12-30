@@ -5,7 +5,9 @@
     const {PHASES,clamp,AIR,blocks,overlapsBlock,ITEMS:I,getItemDef,consumeFromSlots}=game;
     const {openPicker,closePicker,positionCursor,select,changed}=hud;
     let state,world,animals,player,weather,drops,handState;
-    let holding=false,mineKey='',progress=0,cooldown=1,miningTarget=null,pausedAt=0;
+    let holding=false,mineKey='',progress=0,cooldown=1,miningTarget=null,pausedAt=0,silentLock=false;
+    let bowDrawing=false,bowDraw=0;
+    const BOW_DRAW_TIME=.75;
     const keys = new Set();
     const gameKeys = new Set(['KeyW','KeyA','KeyS','KeyD','Space','ShiftLeft','ShiftRight','ControlLeft','ControlRight']);
     const creative=()=>player.gameMode==='creative';
@@ -30,8 +32,54 @@
       Object.assign(handState,{action,actionDuration:duration,actionTimer:duration,actionItem:held()?.id});
     }
 
+    function cancelBow() {
+      if (!bowDrawing && !bowDraw) return;
+      bowDrawing=false;
+      bowDraw=0;
+      if (handState) {
+        handState.bowDraw=0;
+        if (handState.action==='bow') handState.action='idle';
+      }
+      if (!holding) {
+        const bar=byId('mine-progress');
+        if (bar) bar.hidden=true;
+      }
+    }
+
+    function releaseBow() {
+      if (!bowDrawing) return;
+      const charge=Math.max(.25,bowDraw);
+      cancelBow();
+      if (!locked() || state.phase!==PHASES.PLAYING || held()?.id!==I.BOW) return;
+      const ammo=state.inventory.findIndex(s=>s?.id===I.ARROW && s.count>0);
+      if (ammo<0 && !creative()) return;
+      const speed=Math.round((14+22*charge)*10)/10;
+      const damage=Math.round(getItemDef(I.BOW).tool.damage*(.4+.9*charge)*10)/10;
+      const [x,y,z]=player.eye(),[vx,vy,vz]=game.direction(player.yaw,player.pitch).map(v=>speed*v);
+      animals.fireArrow({x,y,z,vx,vy,vz,owner:'player',damage});
+      if (!creative()) consumeFromSlots(state.inventory,ammo);
+      swing('bow_release',.22);
+      player.swingTimer=.22;
+      player.attackCooldown=cooldown=.35;
+      if (!creative()) state.inventory[state.selected-1]=game.damageTool(held());
+      audio.playBow?.();
+      changed();
+    }
+
     function updateHand(dt) {
       const h=handState;
+      if (bowDrawing) {
+        if (!locked() || state.phase!==PHASES.PLAYING || held()?.id!==I.BOW) cancelBow();
+        else {
+          bowDraw=Math.min(1,bowDraw+dt/BOW_DRAW_TIME);
+          h.action='bow';
+          h.actionItem=I.BOW;
+          h.actionTimer=0;
+          h.bowDraw=bowDraw;
+          const bar=byId('mine-progress');
+          if (bar) { bar.hidden=false; bar.value=bowDraw; }
+        }
+      }
       if (h.actionTimer>0) {
         h.actionTimer=Math.max(0,h.actionTimer-dt);
         if (!h.actionTimer) h.action='idle';
@@ -47,30 +95,67 @@
       return {heldId,isBlock:!!def?.isBlock,isTool:!!def?.tool,toolCategory:def?.tool?.category,
         walkPhase:player.walkPhase,walkBob:player.walkBob,time:state.playSeconds,
         action:h.action,actionProgress:h.actionTimer ? 1-h.actionTimer/h.actionDuration : 0,
-        minePhase:h.minePhase,equipProgress:1-h.equipTimer/equipDuration};
+        minePhase:h.minePhase,bowDraw:h.bowDraw??0,equipProgress:1-h.equipTimer/equipDuration};
     }
     const locked = () => document.pointerLockElement === canvas;
     function lockError() {
       showStatus('Mouse capture was unavailable. Click to try again.');
     }
 
-    play.addEventListener('click', () => {
+    function resumeGameplay() {
+      clearResetArm?.();
+      clearSeedDiscard?.();
+      overlay.hidden=true;
+      crosshair.hidden=false;
       audio.unlock();
-      clearResetArm();
-      clearSeedDiscard();
+      audio.resume();
+      state.setPhase(PHASES.PLAYING);
+    }
+
+    function pauseGameplay() {
+      pausedAt=Date.now();
+      clearKeys();
+      audio.pause();
+      stopMining();
+      invalidateWorlds?.();
+      overlay.hidden=false;
+      crosshair.hidden=true;
+      state.setPhase(PHASES.PAUSED);
+      saveNow?.(false);
+      play.focus?.();
+    }
+
+    function requestLock(silent=false) {
+      audio.unlock();
+      clearResetArm?.();
+      clearSeedDiscard?.();
       if (!canvas.requestPointerLock) {
-        showStatus('This browser does not support Pointer Lock.');
+        if (!silent) showStatus?.('This browser does not support Pointer Lock.');
         return;
       }
-      showStatus('');
+      const inCooldown=Date.now()-pausedAt<1500;
+      silentLock=silent || inCooldown;
+      showStatus?.('');
+      const onFail=()=>{
+        if (silent || inCooldown) {
+          silentLock=false;
+          if (state.phase===PHASES.PAUSED && !play.disabled) resumeGameplay();
+        } else lockError();
+      };
       try {
-        canvas.requestPointerLock()?.catch(lockError);
+        canvas.requestPointerLock()?.catch(onFail);
       } catch {
-        lockError();
+        onFail();
       }
+    }
+
+    play.addEventListener('click', () => requestLock(false));
+    canvas.addEventListener('click', () => {
+      if (!locked() && state.phase===PHASES.PLAYING && picker.hidden && overlay.hidden) requestLock(true);
     });
 
     document.addEventListener('pointerlockchange', () => {
+      silentLock=false;
       clearKeys();
       audio.pause();
       stopMining();
@@ -80,19 +165,19 @@
       overlay.hidden = active;
       crosshair.hidden = !active;
       if (active) {
-        clearResetArm();
-        clearSeedDiscard();
-        audio.unlock();
-        audio.resume();
-        state.setPhase(PHASES.PLAYING);
+        resumeGameplay();
       } else if (state.phase === PHASES.PLAYING) {
-        pausedAt = Date.now();
-        state.setPhase(PHASES.PAUSED);
-        saveNow(false);
-        play.focus();
+        pauseGameplay();
       }
     });
-    document.addEventListener('pointerlockerror', lockError);
+    document.addEventListener('pointerlockerror', () => {
+      if (silentLock || Date.now()-pausedAt<1500) {
+        silentLock=false;
+        if (state.phase===PHASES.PAUSED && !play.disabled) resumeGameplay();
+        return;
+      }
+      lockError();
+    });
     window.addEventListener('focus',()=>{if (locked()) audio.resume();});
     window.addEventListener('blur', () => { audio.pause(); clearKeys(); hud.endDrag(); stopMining(); });
     document.addEventListener('visibilitychange', () => {
@@ -122,18 +207,41 @@
     document.addEventListener('keydown', event => {
       if (event.code==='F5' && state.phase===PHASES.PLAYING) event.preventDefault();
       if (!picker.hidden) {
-        if (event.repeat || ([byId('recipe-search'),byId('creative-search')].includes(event.target) && event.code!=='Escape')) return;
-        if (event.code==='KeyE' || event.code==='Escape') closePicker();
+        if (event.code==='Escape') {
+          if (!event.repeat) { event.preventDefault(); closePicker(); }
+          return;
+        }
+        if (event.repeat || [byId('recipe-search'),byId('creative-search')].includes(event.target)) return;
+        if (event.code==='KeyE') { event.preventDefault(); closePicker(); }
         return;
       }
       if (event.code==='Escape' && !event.repeat && !locked() && state.phase===PHASES.PAUSED
-        && !overlay.hidden && !play.disabled && Date.now()-pausedAt>=150) {
-        event.preventDefault();
-        play.click();
+        && !overlay.hidden && Date.now()-pausedAt>=150) {
+        if (['INPUT','SELECT','TEXTAREA'].includes(event.target?.tagName)) {
+          event.target.blur?.();
+          return;
+        }
+        if (!play.disabled) {
+          event.preventDefault();
+          resumeGameplay();
+          requestLock(true);
+        }
         return;
       }
-      if (!locked() || state.phase!==PHASES.PLAYING) return;
-      if (event.code==='Escape') return document.exitPointerLock();
+      if (state.phase!==PHASES.PLAYING || !picker.hidden || !overlay.hidden) return;
+      if (event.code==='Escape') {
+        event.preventDefault();
+        if (locked()) document.exitPointerLock();
+        else pauseGameplay();
+        return;
+      }
+      if (!locked()) {
+        if (gameKeys.has(event.code)) {
+          event.preventDefault();
+          keys.add(event.code);
+        }
+        return;
+      }
       if (['KeyG','F4','F3'].includes(event.code)) {
         event.preventDefault();
         if (!event.repeat) event.code==='F3' ? hud.toggleDebug() : toggleMode();
@@ -186,6 +294,7 @@
     canvas.addEventListener('contextmenu', event => event.preventDefault());
     function stopMining() {
       holding=false;
+      cancelBow();
       resetProgress();
     }
     function resetProgress() {
@@ -332,7 +441,10 @@
     }
     document.addEventListener('mouseup',event=>{
       if (event.button===0) stopMining();
-      if (event.button===2) hud.endDrag();
+      if (event.button===2) {
+        if (bowDrawing) releaseBow();
+        hud.endDrag?.();
+      }
     });
     document.addEventListener('mousedown', event => {
       if (!locked() || state.phase!==PHASES.PLAYING || ![0,1,2].includes(event.button)) return;
@@ -369,16 +481,13 @@
       if (held()?.id===I.BOW) {
         if (player.attackCooldown>0) return;
         const ammo=state.inventory.findIndex(s=>s?.id===I.ARROW && s.count>0);
-        if (ammo<0 && !creative()) return;
-        const [x,y,z]=player.eye(),[vx,vy,vz]=game.direction(player.yaw,player.pitch).map(v=>28*v);
-        animals.fireArrow({x,y,z,vx,vy,vz,owner:'player',damage:getItemDef(I.BOW).tool.damage});
-        if (!creative()) consumeFromSlots(state.inventory,ammo);
-        swing('attack',.26);
-        player.swingTimer=.26;
-        player.attackCooldown=cooldown=.4;
-        if (!creative()) state.inventory[state.selected-1]=game.damageTool(held());
-        audio.playBow?.();
-        changed();
+        if (ammo<0 && !creative()) { showNote('No arrows'); return; }
+        bowDrawing=true;
+        bowDraw=0;
+        handState.action='bow';
+        handState.actionItem=I.BOW;
+        handState.actionTimer=0;
+        handState.bowDraw=0;
         return;
       }
       if (target?.blockId===I.BED) return useBed(target);
@@ -448,7 +557,7 @@
       clearKeys();
       stopMining();
     }
-    return {bind,keys,locked,stopMining,resetProgress,mine,loot,blockRemoved,updateHand,currentHandState,showNote,
+    return {bind,keys,locked,requestLock,stopMining,resetProgress,mine,loot,blockRemoved,updateHand,currentHandState,showNote,
       get holding(){return holding;},get cooldown(){return cooldown;},get miningTarget(){return miningTarget;}};
   }
   window.VoxelCraft.createInputController=createInputController;

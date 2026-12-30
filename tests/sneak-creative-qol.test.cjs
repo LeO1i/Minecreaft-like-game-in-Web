@@ -46,12 +46,13 @@ async function start(storage=new V.GameStorage(new Map())) {
   };
   const up=code=>document.keyup({code,preventDefault:noop});
   const click=button=>document.mousedown({button,preventDefault:noop});
+  const release=button=>document.mouseup({button,preventDefault:noop});
   const slot=(group,i,shiftKey=true)=>get(group).children[i].onclick({shiftKey});
   const aim=(x=2,y=180,z=2)=>{
     session.world.load(V.chunkCoord(x),V.chunkCoord(z));
     session.player.target=()=>({x,y,z,nx:0,ny:1,nz:0,blockId:session.world.getBlock(x,y,z),distance:3});
   };
-  return {...session,input,hud,audio,get,key,up,click,slot,aim};
+  return {...session,input,hud,audio,get,key,up,click,release,slot,aim};
 }
 
 test('both Shift keys lower the eye, slow movement and guard both axes at a ledge',()=>{
@@ -171,14 +172,15 @@ test('instant Creative breaks refresh meshes, preserve tools and drop only chest
 });
 
 test('Creative placement, bucket use and bow shots preserve stacks with or without arrows',async()=>{
-  const {world,aim,key,click,state,player,animals}=await start();
+  const {world,aim,key,click,release,state,player,animals}=await start();
   key('KeyG');aim();world.setBlock(2,180,2,I.STONE);
   const inv=state.inventory;inv.fill(null);
   for (const [id,result] of [[I.PLANKS,I.PLANKS],[I.WATER_BUCKET,I.WATER]]) {
     inv[0]=stack(id);click(2);assert.equal(world.getBlock(2,181,2),result);assert.deepEqual(inv[0],stack(id));
     world.setBlock(2,181,2,V.AIR);
   }
-  inv[0]=stack(I.BOW,1,2);click(2);player.attackCooldown=0;inv[1]=stack(I.ARROW,3);click(2);
+  inv[0]=stack(I.BOW,1,2);click(2);release(2);
+  player.attackCooldown=0;inv[1]=stack(I.ARROW,3);click(2);release(2);
   assert.equal(animals.arrows.length,2);assert.equal(inv[1].count,3);assert.equal(inv[0].durability,2);
 });
 

@@ -161,3 +161,21 @@ test('creeper fuse scales the model and pulses white over damage flash', () => {
     for (let j = i; j < i + 3; j++) near(pulse[j], base[j] * 1.005);
   }
 });
+
+test('Blender export includes all 25 3D tool, weapon and bucket models with valid quads', () => {
+  models.setModels(payload);
+  const expectedTools = [
+    ...['WOOD', 'STONE', 'IRON', 'GOLD', 'DIAMOND'].flatMap(t =>
+      ['PICKAXE', 'AXE', 'SHOVEL', 'SWORD'].map(c => `${t}_${c}`)),
+    'BOW', 'FLINT_AND_STEEL', 'BUCKET', 'WATER_BUCKET', 'LAVA_BUCKET'
+  ];
+  assert.deepEqual(models.listTools().sort(), expectedTools.sort());
+  for (const key of expectedTools) {
+    const verts = [];
+    const ok = models.buildToolVertices(key, (...v) => verts.push(...v), { colorToTile: () => 5, atlasSize: 256 });
+    assert.equal(ok, true, key);
+    assert.ok(verts.length > 0 && verts.length % 24 === 0, key);
+    assert.ok(verts.every(Number.isFinite), key);
+  }
+  assert.equal(models.buildToolVertices('MISSING_TOOL', () => {}, { colorToTile: () => 5 }), false);
+});
