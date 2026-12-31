@@ -43,9 +43,9 @@ test('swaps preserve stack identity, durability and references on both sides',()
 });
 
 // Run the actual picker, input listeners and animation loop with a minimal DOM.
-async function start(storage) {
+async function start(storage,{pointerLock=true}={}) {
   const nodes=new Map();
-  const element=()=>({dataset:{},style:{setProperty(key,value){this[key]=value;}},children:[],
+  const element=tag=>({tag,dataset:{},style:{setProperty(key,value){this[key]=value;}},children:[],
     append(child){this.children.push(child);},setAttribute(key,value){this[key]=value;},
     set textContent(value){this.text=value;this.children=[];},get textContent(){return this.text;},
     focus(){document.activeElement=this;},addEventListener(type,fn){this[type]=fn;}});
@@ -59,7 +59,8 @@ async function start(storage) {
   get('picker').hidden=true;
   get('picker').contains=node=>controls().includes(node);
   get('picker').querySelector=query=>controls().find(b=>query===`[data-focus-key="${b.dataset.focusKey}"]`);
-  get('game-canvas').requestPointerLock=()=>{document.pointerLockElement=get('game-canvas');document.pointerlockchange();};
+  get('death').hidden=true;
+  if (pointerLock) get('game-canvas').requestPointerLock=()=>{document.pointerLockElement=get('game-canvas');document.pointerlockchange();};
   let frame,extras,now=0;
   const game={...V,SqliteStorage:{open:async()=>storage??({isAvailable:()=>false,load:()=>null})},
     World:class extends V.World {constructor(seed){super(seed);game.world=this;}},
@@ -75,11 +76,11 @@ async function start(storage) {
       gl={isContextLost:()=>false}; icon(){} rebuild(){} dispose(){}
       draw(...args){extras=args.at(-1);}
     }};
-  const window={VoxelCraft:game,addEventListener(){}};
+  const window={VoxelCraft:game,innerWidth:1280,innerHeight:720,addEventListener(){}};
   await vm.runInNewContext(fs.readFileSync(require.resolve('../js/main.js'),'utf8'),{
     window,document,URLSearchParams,location:{search:'?seed=A'},performance:{now:()=>now},
     requestAnimationFrame(fn){frame=fn;},clearTimeout,setTimeout});
-  get('play').click();
+  if (pointerLock) get('play').click();
   return {game,document,get,key:code=>document.keydown({code,preventDefault(){}}),
     click:button=>document.mousedown({button,preventDefault(){}}),tick(){frame(now+=50);return extras;}};
 }
@@ -331,6 +332,71 @@ test('renderer gates overlay and hand passes, restores atlas and draws the hand 
   assert.deepEqual(draws[2],V.buildPlayerVertices(model));
 });
 
+test('failed cooldown capture keeps simulation and hotbar active until a canvas click locks again',async()=>{
+  const {game,document,tick,get}=await start();
+  const canvas=get('game-canvas'), capture=canvas.requestPointerLock;
+  document.exitPointerLock();
+  canvas.requestPointerLock=()=>{throw new Error('cooldown');};
+  get('play').click();
+  assert.equal(get('game').dataset.locked,'false');
+  assert.equal(get('lock-prompt').hidden,false);
+  const before=game.state.playSeconds, yaw=game.player.yaw;
+  document.mousemove({movementX:40,movementY:0});
+  tick();
+  assert(game.state.playSeconds>before);
+  assert.equal(game.player.yaw,yaw);
+  const slot=get('hotbar').children[2];
+  assert.equal(slot.tag,'button');
+  assert.equal(slot.type,'button');
+  slot.onclick();
+  assert.equal(game.state.selected,3);
+  canvas.requestPointerLock=capture;
+  canvas.click();
+  assert.equal(get('game').dataset.locked,'true');
+  assert(get('lock-prompt').hidden);
+  document.exitPointerLock();
+  assert(get('lock-prompt').hidden);
+  const paused=game.state.playSeconds;
+  tick();
+  assert.equal(game.state.playSeconds,paused);
+});
+
+test('unsupported devices see the desktop requirement before play',async()=>{
+  const {get}=await start(undefined,{pointerLock:false});
+  assert(get('play').disabled);
+  assert(!get('status').hidden);
+  assert.match(get('status').textContent,/Desktop keyboard and mouse are required to play VoxelCraft\./);
+});
+
+test('picker traps focus, shows keyboard tooltips and ignores zero-coordinate activation',async()=>{
+  const {get,key,document,game,tick}=await start();
+  key('KeyE');
+  const close=get('close-picker'), slot=get('belt').children[0], tip=get('slot-tooltip');
+  assert.equal(document.activeElement,close);
+  get('picker').querySelectorAll=()=>[close,slot];
+  close.getClientRects=slot.getClientRects=()=>[{}];
+  document.keydown({key:'Tab',shiftKey:true,preventDefault(){}});
+  assert.equal(document.activeElement,slot);
+  key('Tab');
+  assert.equal(document.activeElement,close);
+  slot.getBoundingClientRect=()=>({left:50,right:100,top:200});
+  tip.offsetWidth=180;tip.offsetHeight=80;
+  slot.onfocus();
+  assert(!tip.hidden);
+  assert.equal(tip.style.left,'106px');
+  assert.match(tip.textContent,/Mining tier/);
+  slot.onblur();
+  assert(tip.hidden);
+  document.mousemove({clientX:300,clientY:400});
+  slot.onclick({clientX:0,clientY:0});
+  assert.equal(get('drag-cursor').style.left,'300px');
+  assert.equal(get('drag-cursor').style.top,'400px');
+  key('Escape');
+  game.player.hp=0;
+  tick();
+  assert.equal(document.activeElement,get('respawn'));
+});
+
 test('camera shortcuts switch render passes, suppress reload and keep ten cells per meter',async()=>{
   const {game,document,tick,get,key}=await start();
   game.player.position=[5.5,300,5.5]; // Clear both camera paths above the terrain.
@@ -338,6 +404,10 @@ test('camera shortcuts switch render passes, suppress reload and keep ten cells 
   assert(tick().hand);
   assert.equal(get('camera-status').textContent,'1st Person · F5/V');
   for (const id of ['hearts','hunger','armor']) assert.equal(get(id).children.length,10);
+  for (const [id,value] of Object.entries({hearts:13,hunger:10,armor:0,air:10})) {
+    assert.equal(get(id)['aria-valuenow'],String(value));
+    for (const cell of get(id).children) assert.match(cell.innerHTML,/<svg aria-hidden="true"/);
+  }
   assert.equal(get('hearts').style['--hp'],'65%');
   assert.equal(get('armor').style['--defense'],'0%');
   for (const repeat of [false,true]) {

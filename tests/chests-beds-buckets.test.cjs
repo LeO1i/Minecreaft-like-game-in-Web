@@ -140,6 +140,7 @@ test('daytime sets spawn; night and daytime thunder clear immediately at dawn',a
   world.unload(-1,0);
   player.respawn(world);
   assert.deepEqual(player.position,spawn);
+  assert.equal(player.bedMissing,false);
   for (let i=0;i<12;i++) player.update(world,new Set(),1/60);
   assert(player.grounded);
   assert(Math.abs(player.position[1]-150.5625)<.002);
@@ -149,6 +150,9 @@ test('daytime sets spawn; night and daytime thunder clear immediately at dawn',a
   player.respawn(world);
   assert.deepEqual(player.position,[4,5,6]);
   assert.equal(player.bedSpawn,null);
+  assert.equal(player.bedMissing,true);
+  player.respawn(world);
+  assert.equal(player.bedMissing,false);
 });
 
 test('snapshot copies, JSON import, local save and reopened SQLite restore bed position and chest slots',async()=>{

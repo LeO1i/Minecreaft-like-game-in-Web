@@ -229,6 +229,85 @@ test('recipe book lists every recipe, filters by category and ingredient, enforc
   get('recipe-tab-craft').onclick();assert.equal(get('recipe-book').hidden,true);
 });
 
+test('Shift-click crafts a stack from output, Quick Craft or the book and reports the total',()=>{
+  for (const source of ['output','choices','recipe-list']) {
+    const {get,hud,state}=ui();
+    state.inventory[0]=stack(I.WOOD,20);
+    hud.openPicker();
+    if (source==='output') {
+      get('belt').children[0].onclick();
+      get('grid').children[0].onclick();
+    } else if (source==='recipe-list') get('recipe-tab-book').onclick();
+    get(source).children[0].onclick({shiftKey:true});
+    assert.deepEqual(state.inventory.filter(Boolean),[stack(I.WOOD,4),stack(I.PLANKS,64)]);
+    assert.equal(get('craft-note').textContent,'Crafted 64 Planks');
+  }
+});
+
+test('bulk crafting stops before a partial batch would overflow',()=>{
+  const {get,hud,state}=ui();
+  state.inventory=Array.from({length:36},()=>stack(I.DIRT,64));
+  state.inventory[0]=stack(I.WOOD,5);
+  state.inventory[1]=stack(I.PLANKS,55);
+  hud.openPicker();
+  get('choices').children[0].onclick({shiftKey:true});
+  assert.deepEqual(state.inventory.slice(0,2),[stack(I.WOOD,3),stack(I.PLANKS,63)]);
+  assert.equal(get('craft-note').textContent,'Crafted 8 Planks');
+});
+
+test('book smelting spends staged input and reserved fuel, then stops when fuel runs out',()=>{
+  const {get,hud,state}=ui();
+  state.inventory[0]=stack(I.SAND,4);
+  state.inventory[1]=stack(I.COAL,3);
+  hud.openPicker(I.FURNACE);
+  get('belt').children[0].onclick();
+  get('grid').children[0].onclick();
+  get('belt').children[0].onclick();
+  get('belt').children[1].dragstart({});
+  get('grid').children[1].drop({preventDefault(){}});
+  get('recipe-filter').value='Smelting';
+  get('recipe-search').value='glass';
+  get('recipe-tab-book').onclick();
+  get('recipe-list').children[0].onclick({shiftKey:true});
+  assert.equal(get('craft-note').textContent,'Smelted 3 Glass');
+  assert.ok(get('output').children[0].disabled);
+  hud.closePicker();
+  assert.deepEqual(state.inventory.filter(Boolean),[stack(I.SAND),stack(I.GLASS,3)]);
+});
+
+test('tooltip dimensions are measured once per description and include item usage',()=>{
+  const {get,hud,state}=ui();
+  const tip=get('slot-tooltip');
+  let reads=0;
+  Object.defineProperty(tip,'offsetWidth',{get(){reads++;return 120;}});
+  Object.defineProperty(tip,'offsetHeight',{get(){reads++;return 60;}});
+  state.inventory.splice(0,3,stack(I.BED),stack(I.FLINT_AND_STEEL),stack(I.EYE_OF_ENDER));
+  hud.openPicker();
+  for (const [i,pattern] of [/respawn point/,/Obsidian frame/,/End Portal Frame/].entries()) {
+    for (let x=1;x<=10;x++) get('belt').children[i].mousemove({clientX:x,clientY:10});
+    assert.match(tip.textContent,pattern);
+    assert.equal(reads,2*(i+1));
+  }
+});
+
+test('unchanged HUD frames skip DOM writes and submersion still updates bubbles',()=>{
+  const {get,hud,session}=ui();
+  const frame={camera:{mode:'first'},weather:{type:'clear',getTimeLabel:()=> 'Day'},cooldown:1};
+  hud.updateHud(frame);
+  let writes=0;
+  for (const id of ['hearts','armor','hunger','air','vitals','hit','cooldown','weather-status','boss-bar']) {
+    const el=get(id);
+    el.setAttribute=el.style.setProperty=()=>writes++;
+    for (const key of ['hidden','value','textContent']) Object.defineProperty(el,key,{set(){writes++;}});
+  }
+  Object.defineProperty(get('flash').style,'opacity',{set(){writes++;}});
+  hud.updateHud(frame);
+  assert.equal(writes,0);
+  session.player.flash=.2;
+  hud.updateHud({...frame,eyeLiquid:V.WATER});
+  assert.equal(writes,2);
+});
+
 test('a full inventory blocks a recipe without spending ingredients unless crafting frees space',()=>{
   for (const count of [1,2]) {
     const {get,key,state}=ui();

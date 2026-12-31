@@ -1427,6 +1427,24 @@ async function menu({store,fetch,downloads,worker}={}) {
   return get;
 }
 
+test('death explains inventory safety and warns on respawn if a saved bed disappeared',async()=>{
+  for (const bedSpawn of [null,[5.5,250.6,3.5]]) {
+    const store=memoryLocal(),world=new V.World('A'),state=new V.GameState({seed:'A'});
+    const player=new V.Player([5.5,250.001,6.5]);
+    world.setBlock(5,249,6,V.STONE);
+    player.hp=0;
+    player.bedSpawn=bedSpawn;
+    store.save(state.snapshot(world,player));
+    const get=await menu({store});
+    assert.equal(get('death-note').textContent,
+      `Your inventory and armor are safe. You will respawn at ${bedSpawn?'your bed':'world spawn'}.`);
+    get('respawn').onclick();
+    assert.equal(get('death').hidden,true);
+    if (bedSpawn) assert.equal(get('bed-note').textContent,'Your bed was missing — respawned at world spawn');
+    else assert.ok(!get('bed-note').textContent);
+  }
+});
+
 test('streaming bounds pending work, prioritizes nearby chunks and falls back after worker failure',async()=>{
   const worker={
     pendingGenerate:new Set(), pendingMesh:new Map(), rebuilds:0, active:true,

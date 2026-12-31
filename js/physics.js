@@ -165,6 +165,7 @@
     }
 
     respawn(world) {
+      const hadBed=!!this.bedSpawn;
       let bedSpawn=this.bedSpawn;
       if (bedSpawn) {
         const [x,y,z]=bedSpawn.map(Math.floor);
@@ -173,7 +174,7 @@
         if (world.getBlock(x,y,z)!==game.BED) bedSpawn=null;
       }
       Object.assign(this,new Player(bedSpawn ? [...bedSpawn] : world.spawn()),
-        {bedSpawn,armor:this.armor,cameraMode:this.cameraMode,gameMode:this.gameMode});
+        {bedSpawn,bedMissing:hadBed && !bedSpawn,armor:this.armor,cameraMode:this.cameraMode,gameMode:this.gameMode});
     }
 
     hurt(amount,cause) {

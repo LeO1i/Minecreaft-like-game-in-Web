@@ -59,43 +59,79 @@
     return vertices;
   }
 
-  // A one-cell border lets faces sample the space just outside the block, even at seams.
-  function meshLighting(arrays,opaqueAt,maxY) {
-    const width=SIZE+2, area=width*width, radius=game.LIGHT_RADIUS;
-    const sky=new Int16Array(area).fill(-1), light=new Uint8Array(area*HEIGHT);
-    for (let z=-1;z<=SIZE;z++) for (let x=-1;x<=SIZE;x++) {
-      let y=x>=0 && x<SIZE && z>=0 && z<SIZE ? maxY : HEIGHT-1;
-      while (y>=0 && !opaqueAt(x,y,z)) y--;
-      sky[(z+1)*width+x+1]=y;
-    }
-    // Search packed arrays once per source type instead of scanning a radius per face.
-    arrays.forEach((data,n)=>{
-      if (!data) return;
-      const ox=(n%3-1)*SIZE+1, oz=(Math.floor(n/3)-1)*SIZE+1;
-      blocks.forEach((block,id)=>{
-        if (!block.emissive) return;
-        for (let i=data.indexOf(id);i>=0;i=data.indexOf(id,i+1)) {
-          const sx=ox+i%SIZE, sz=oz+Math.floor(i/SIZE)%SIZE, sy=Math.floor(i/(SIZE*SIZE));
-          for (let z=Math.max(0,sz-radius);z<=Math.min(width-1,sz+radius);z++) {
-            const span=radius-Math.abs(z-sz);
-            for (let x=Math.max(0,sx-span);x<=Math.min(width-1,sx+span);x++) {
-              const reach=span-Math.abs(x-sx);
-              for (let y=Math.max(0,sy-reach);y<=Math.min(HEIGHT-1,sy+reach);y++) {
-                const j=y*area+z*width+x;
-                light[j]=Math.max(light[j],reach+1-Math.abs(y-sy));
-              }
+  // Each meshing thread reuses a padded volume. A full neighbor chunk covers
+  // all 14 propagation steps plus the outside sample of a boundary face.
+  let lightingScratch;
+  function meshLighting(arrays) {
+    const width=3*SIZE+2, area=width*width, volume=area*(HEIGHT+2);
+    const {roof,light,sky,queue}=lightingScratch??={roof:new Int16Array(area),
+      light:new Uint8Array(volume),sky:new Uint8Array(volume),queue:new Int32Array(volume)};
+    const origin=(SIZE+1)*(width+1), steps=[1,-1,width,-width,area,-area];
+    // 255 is a sentinel for walls and the outer guard cells.
+    light.fill(255); sky.fill(255); roof.fill(-1);
+    let tail=0;
+    const tops=arrays.map(data=>data?game.highestLayer(data):-1);
+    const ceiling=Math.min(HEIGHT-1,Math.max(...tops)+14);
+    const flags=blocks.map(b=>(b.solid && !b.translucent && !b.bed ? 1 : 0)|(b.emissive?2:0));
+    // Descend once, seeding emitters and marking traversable cells. Above
+    // the highest source plus 14, no block light can reach a face.
+    for (let n=0;n<9;n++) {
+      const data=arrays[n];
+      const start=width+1+(n%3+Math.floor(n/3)*width)*SIZE;
+      for (let y=ceiling;y>=0;y--) {
+        let offset=y*SIZE*SIZE;
+        for (let z=0;z<SIZE;z++) {
+          let col=start+z*width, j=(y+1)*area+col;
+          for (let x=0;x<SIZE;x++,j++,col++,offset++) {
+            const flag=y>tops[n]?0:flags[data[offset]];
+            if (flag&1) {
+              if (roof[col]<0) roof[col]=y;
+            } else {
+              light[j]=0;
+              if (roof[col]>=0) sky[j]=0;
             }
+            if (flag&2) { light[j]=15; queue[tail++]=j; }
           }
         }
-      });
-    });
-    return (x,y,z,ny)=>{
-      const col=(z+1)*width+x+1;
-      // The underside of a lone sky-exposed block keeps its directional shading.
-      return y+(ny<0?1:0)>=sky[col] ? 1 : .48+.52*light[y*area+col]/(radius+1);
+      }
+    }
+    function flood(field) {
+      for (let head=0;head<tail;head++) {
+        const i=queue[head], next=field[i]-1;
+        if (!next) continue;
+        for (let d=0;d<6;d++) {
+          const j=i+steps[d];
+          if (field[j]!==0) continue;
+          field[j]=next; queue[tail++]=j;
+        }
+      }
+    }
+    flood(light);
+    tail=0;
+    // Direct skylight is implicit above the roof. Only queue its exposed edges.
+    for (let z=1;z<width-1;z++) for (let x=1;x<width-1;x++) {
+      const c=z*width+x, high=Math.max(roof[c-1],roof[c+1],roof[c-width],roof[c+width]);
+      for (let y=roof[c]+1;y<=high;y++) {
+        const i=(y+1)*area+c;
+        sky[i]=15; queue[tail++]=i;
+      }
+    }
+    flood(sky);
+    const brightness=(x,y,z,ny)=>{
+      const col=origin+z*width+x, i=(y+1)*area+col;
+      // Preserve the original directional shade on sky-exposed blocks.
+      if (y+(ny<0?1:0)>=roof[col]) return 1;
+      const diffuse=sky[i]<=15 ? sky[i]/15 : 0, local=light[i]<=15 ? light[i]/15 : 0;
+      return .48+.06*diffuse+(.52-.06*diffuse)*local;
     };
+    brightness.level=(x,y,z)=>{
+      const value=light[(y+1)*area+origin+z*width+x];
+      return value<=15 ? value : 0;
+    };
+    return brightness;
   }
 
+  let faceMask;
   function buildMesh(world, chunk) {
     const opaque = [], water = [];
     const solidVertices=[], liquidVertices=[], solidIndices=[], liquidIndices=[];
@@ -126,7 +162,10 @@
     const neighbors=new Uint8Array(6); // Same order as FACES.
     // Bulk data edits can bypass setBlock; refresh the upper bound before meshing.
     chunk.maxY=game.highestLayer(data);
-    const brightness=meshLighting(arrays,opaqueAt,chunk.maxY);
+    const brightness=meshLighting(arrays);
+    // Index faces by voxel and direction, retaining scan order for singletons.
+    const mask=faceMask??=new Int32Array(6*SIZE*SIZE*HEIGHT);
+    const faces=[];
     const words=new Uint32Array(data.buffer,data.byteOffset,data.length/4);
     for (let ly = 0; ly <= chunk.maxY; ly++) {
       const y=MIN_Y+ly, start=ly*layer;
@@ -149,9 +188,7 @@
           const liquid = blocks[id].translucent;
           const torch=blocks[id].torch;
           const height=torch ? .625 : blocks[id].bed ? game.BED_HEIGHT : blocks[id].liquid ? fluidHeight(x,ly,z,id) : 1;
-          const indices=liquid ? liquidIndices : solidIndices;
           const shaded=!liquid && !blocks[id].emissive;
-          const vertices = liquid ? liquidVertices : solidVertices;
           for (let f=0;f<FACES.length;f++) {
             const { normal: [nx, ny, nz], points, tile, shade }=FACES[f];
             if (y + ny < MIN_Y) continue;
@@ -163,8 +200,7 @@
               base=fluidHeight(x+nx,ly,z+nz,id);
               if (base>=height) continue;
             }
-            const uv=tileUV(blockTile(id,tile,nz));
-            const firstVertex=vertices.length/VERTEX_FLOATS;
+            const tileId=blockTile(id,tile,nz);
             const ax=x+nx, ay=ly+ny, az=z+nz;
             const intensity=blocks[id].emissive ? 1 : shade*brightness(ax,ay,az,ny);
             for (let i = 0; i < 4; i++) {
@@ -175,18 +211,66 @@
                 ao[i]=vertexAO(opaqueAt(ax+dx,ay+(nx?dy:0),az),
                   opaqueAt(ax,ay+(nz?dy:0),az+dz),opaqueAt(ax+dx,ay+dy,az+dz));
               } else ao[i]=3;
-              const vx=torch ? .5+(px-.5)*.125 : px, vz=torch ? .5+(pz-.5)*.125 : pz;
-              vertices.push(wx+vx,y+(py?height:base),wz+vz,...uv[i],intensity*AO_CURVE[ao[i]]);
             }
-            const a=firstVertex;
-            if (ao[0]+ao[2]<ao[1]+ao[3]) indices.push(a,a+1,a+3,a+1,a+2,a+3);
-            else indices.push(a,a+1,a+2,a,a+2,a+3);
-            if (vertices.length >= MAX_QUADS * QUAD_FLOATS) {
-              flush(liquid ? water : opaque, vertices);
-              vertices.length = 0;
+            if (!liquid) {
+              const key=offset*6+f;
+              const uniform=solid[id] && ao[0]===ao[1] && ao[1]===ao[2] && ao[2]===ao[3];
+              const warm=!!blocks[id].emissive || (intensity<shade && brightness.level(ax,ay,az)>0);
+              faces.push({key,f,wx,y,wz,tileId,height,base,torch,warm,
+                shade:intensity*AO_CURVE[ao[0]],corners:uniform?null:ao.slice(),intensity});
+              if (uniform) mask[key]=faces.length;
+              continue;
+            }
+            const uv=tileUV(tileId), a=liquidVertices.length/VERTEX_FLOATS;
+            for (let i=0;i<4;i++) {
+              const [px,py,pz]=points[i];
+              liquidVertices.push(wx+px,y+(py?height:base),wz+pz,...uv[i],intensity);
+            }
+            liquidIndices.push(a,a+1,a+2,a,a+2,a+3);
+            if (liquidVertices.length >= MAX_QUADS * QUAD_FLOATS) {
+              flush(water,liquidVertices);
+              liquidVertices.length = 0;
             }
           }
         }
+      }
+    }
+    for (const face of faces) {
+      const {key,f,wx,y,wz,tileId,height,base,torch,warm,shade,corners,intensity}=face;
+      const {points,normal:[nx,ny]}=FACES[f];
+      let w=1,h=1;
+      if (!corners) {
+        if (!mask[key]) continue;
+        const u=6*(nx?SIZE:1), v=6*(ny?SIZE:layer);
+        const matches=k=>{
+          const other=faces[mask[k]-1];
+          return other && other.tileId===tileId && other.shade===shade && other.warm===warm;
+        };
+        while (w<SIZE-((nx?wz:wx)&(SIZE-1)) && matches(key+w*u)) w++;
+        rows: while (h<(ny?SIZE-(wz&(SIZE-1)):HEIGHT-(y-MIN_Y))) {
+          for (let i=0;i<w;i++) if (!matches(key+h*v+i*u)) break rows;
+          h++;
+        }
+        for (let j=0;j<h;j++) for (let i=0;i<w;i++) mask[key+j*v+i*u]=0;
+      }
+      const a=solidVertices.length/VERTEX_FLOATS, uv=tileUV(tileId);
+      for (let i=0;i<4;i++) {
+        const [px,py,pz]=points[i];
+        const dx=torch ? .5+(px-.5)*.125 : px*(nx?1:w);
+        const dz=torch ? .5+(pz-.5)*.125 : pz*(nx?w:ny?h:1);
+        let [s,t]=uv[i];
+        // Encode repeat counts inside the tile. The vertex shader decodes
+        // before interpolation; ordinary 1x1 faces keep their original UVs.
+        if (w>1 || h>1 || warm) {
+          s=tileId%16/16+(2+(i===1||i===2?w:0)+(warm?32:0))/1024;
+          t=Math.floor(tileId/16)/16+(1+(i<2?h:0))/8192;
+        }
+        solidVertices.push(wx+dx,y+(py?height*(ny?1:h):base),wz+dz,s,t,corners?intensity*AO_CURVE[corners[i]]:shade);
+      }
+      if (corners && corners[0]+corners[2]<corners[1]+corners[3]) solidIndices.push(a,a+1,a+3,a+1,a+2,a+3);
+      else solidIndices.push(a,a+1,a+2,a,a+2,a+3);
+      if (solidVertices.length>=MAX_QUADS*QUAD_FLOATS) {
+        flush(opaque,solidVertices); solidVertices.length=0;
       }
     }
     flush(opaque, solidVertices);
@@ -494,8 +578,8 @@
     return vertices;
   }
 
-  function buildPlayerVertices({position,yaw=0,pitch=0,walkPhase=0,walkBob=0,flash=0,armor=[],hand={}}) {
-    const vertices=[], c=Math.cos(yaw), s=Math.sin(yaw);
+  function buildPlayerVertices({position,yaw=0,pitch=0,walkPhase=0,walkBob=0,flash=0,armor=[],hand={}},vertices=[]) {
+    const c=Math.cos(yaw), s=Math.sin(yaw);
     const [helmet,chest,legs,boots]=armor.map(stack=>armorColors[game.getItemDef(stack?.id)?.armor?.material]);
     // Rotate local coordinates about the joint before applying the body's yaw.
     function joint(pivot,angle) {
@@ -538,7 +622,7 @@
       if (chest) box(arm,.346*side,1.12,0,.23,.25,.26,chest);
       if (side>0 && hand.heldId) {
         const item=buildHandVertices(hand,{x:.34,y:.72,z:-.235,rotX:0,rotY:0,rotZ:0,scale:.73});
-        for (let i=0;i<item.length;i+=6) arm(...item.slice(i,i+6));
+        for (let i=0;i<item.length;i+=6) arm(item[i],item[i+1],item[i+2],item[i+3],item[i+4],item[i+5]);
       }
     }
     return vertices;
@@ -567,19 +651,35 @@
     attribute float aShade;
     uniform mat4 uMatrix;
     uniform vec3 uEye;
+    uniform float uTiled;
+    varying vec2 vTile;
+    varying float vWarm;
     varying vec2 vUV;
     varying float vShade;
     varying vec3 vFromEye;
     void main() {
       gl_Position = uMatrix * vec4(aPosition, 1.0);
       vUV = aUV;
+      vTile = floor(aUV*16.0);
+      vWarm = 0.0;
+      if (uTiled > 0.5) {
+        vec2 code = fract(aUV*16.0)*vec2(64.0,512.0);
+        if (code.x > 1.5 && code.x < 60.0) {
+          vWarm = step(32.0,code.x);
+          vUV = code-vec2(2.0+32.0*vWarm,1.0);
+        } else vUV = step(vec2(0.5),fract(aUV*16.0));
+      }
       vShade = aShade;
       vFromEye = aPosition - uEye;
     }`;
 
   const WORLD_FRAG = `
-    precision mediump float;
+    precision highp float;
     uniform sampler2D uAtlas;
+    uniform float uTiled, uTime, uFluidAnim, uSkyPass, uShadow;
+    uniform vec3 uHorizon;
+    varying vec2 vTile;
+    varying float vWarm;
     uniform vec3 uSky;
     uniform vec2 uFog;
     uniform float uAlpha;
@@ -588,11 +688,39 @@
     varying float vShade;
     varying vec3 vFromEye;
     void main() {
-      vec4 tex = texture2D(uAtlas, vUV);
+      float distanceToEye = length(vFromEye);
+      float horizon = 1.0-smoothstep(0.0,0.52,abs(vFromEye.y)/max(distanceToEye,0.001));
+      vec3 haze = mix(uSky,uHorizon,horizon);
+      if (uSkyPass > 0.5) { gl_FragColor=vec4(haze,1.0); return; }
+      if (uShadow > 0.5) {
+        gl_FragColor=vec4(0.04,0.025,0.03,vShade*(1.0-smoothstep(0.12,1.0,length(vUV)))*(1.0-smoothstep(uFog.x,uFog.y,distanceToEye)));
+        return;
+      }
+      vec2 local = uTiled > 0.5 ? vUV : vUV*16.0-vTile;
+      float tile = vTile.x+16.0*vTile.y;
+      bool lava = abs(tile-9.0)<0.25;
+      if (uFluidAnim>0.5 && (lava || abs(tile-8.0)<0.25)) {
+        local += vec2(0.026*sin(uTime*1.4+local.y*6.283185),uTime*(lava?0.026:0.052));
+      }
+      vec4 tex;
+      if (uTiled>0.5 || uFluidAnim>0.5) {
+        vec2 uv = clamp(fract(local),0.005,0.995);
+        #ifdef PADDED_ATLAS
+          // Unwrapped gradients avoid false coarse LODs at repeat boundaries.
+          vec2 dx=clamp(dFdx(local),-0.5,0.5)/64.0;
+          vec2 dy=clamp(dFdy(local),-0.5,0.5)/64.0;
+          tex=texture2DGradEXT(uAtlas,(4.0*vTile+1.0+uv)/64.0,dx,dy);
+        #else
+          tex=texture2D(uAtlas,(vTile+uv)/16.0);
+        #endif
+      } else tex=texture2D(uAtlas,vUV);
       if (tex.a < 0.01) discard;
-      vec3 color = tex.rgb * (vShade < 0.0 ? -vShade : vShade * uLight);
-      float fog = smoothstep(uFog.x, uFog.y, length(vFromEye));
-      gl_FragColor = vec4(mix(color, uSky, fog), uAlpha * tex.a);
+      bool portal=uFluidAnim>0.5 && (abs(tile-42.0)<0.25 || abs(tile-47.0)<0.25);
+      float warm=max(vWarm, (vShade<0.0 || portal) ? 1.0 : 0.0);
+      vec3 color = tex.rgb * abs(vShade) * mix(uLight,1.0,warm);
+      color *= mix(vec3(1.0),vec3(1.06,0.98,0.86),warm);
+      float fog = smoothstep(uFog.x, uFog.y, distanceToEye);
+      gl_FragColor = vec4(mix(color, haze, fog), uAlpha * tex.a);
     }`;
 
   const LINE_VERT = `
@@ -633,15 +761,44 @@
     return program;
   }
 
+  function contactShadowY(world,x,y,z) {
+    for (let by=Math.floor(y+.001);by>=Math.max(MIN_Y,y-4);by--) {
+      const block=blocks[world.getBlock(Math.floor(x),by,Math.floor(z))];
+      if (!block?.solid) continue;
+      const top=by+(block.bed?game.BED_HEIGHT:1);
+      return top<=y+.01 ? top+.015 : null;
+    }
+    return null;
+  }
+
+  function paletteTile(renderer,hex) {
+    const color=hex.toLowerCase(),existing=palette.indexOf(color);
+    if (existing!==-1) return existing;
+    if (palette.length>=255) return GREEN+2;
+    const index=palette.push(color)-1,ctx=renderer.atlas.getContext('2d');
+    ctx.fillStyle=color;
+    ctx.fillRect(index,ATLAS-1,1,1);
+    return index;
+  }
+
   class Renderer {
     constructor(canvas) {
       this.canvas = canvas;
       const gl = this.gl = canvas.getContext('webgl', { alpha: false, antialias: true });
       if (!gl) throw new Error('WebGL is unavailable in this browser.');
-      this.program = createProgram(gl, WORLD_VERT, WORLD_FRAG);
+      this.dynamicWriter=game.createVertexWriter?.(16384);
+      this.clouds=game.CloudLayer && new game.CloudLayer();
+      this.particleOptions={writer:this.dynamicWriter,colorToTile:hex=>paletteTile(this,hex),atlasSize:ATLAS};
+      this.cloudOptions={writer:this.dynamicWriter,whiteTile:GREEN+2,atlasSize:ATLAS,radius:14};
+      this.padded=gl.getExtension('EXT_shader_texture_lod') && gl.getExtension('OES_standard_derivatives');
+      const extensions=this.padded ? `#extension GL_EXT_shader_texture_lod : enable
+        #extension GL_OES_standard_derivatives : enable
+        #define PADDED_ATLAS
+      ` : '';
+      this.program = createProgram(gl, WORLD_VERT, extensions+WORLD_FRAG);
       this.lineProgram = createProgram(gl, LINE_VERT, LINE_FRAG);
       this.attributes = ['aPosition', 'aUV', 'aShade'].map(name => gl.getAttribLocation(this.program, name));
-      this.uniforms = Object.fromEntries(['Matrix', 'Eye', 'Sky', 'Fog', 'Alpha', 'Atlas','Light'].map(name => [
+      this.uniforms = Object.fromEntries(['Matrix','Eye','Sky','Fog','Alpha','Atlas','Light','Tiled','Time','FluidAnim','Horizon','SkyPass','Shadow'].map(name => [
         name, gl.getUniformLocation(this.program, 'u' + name)
       ]));
       this.linePosition = gl.getAttribLocation(this.lineProgram, 'aPosition');
@@ -655,6 +812,7 @@
 
       this.atlas = createAtlas();
       this.texture = gl.createTexture();
+      this.terrainTexture=this.padded ? gl.createTexture() : this.texture;
       this.refreshAtlas();
       this.crackAtlas=createCrackAtlas();
       this.crackTexture=gl.createTexture();
@@ -677,18 +835,39 @@
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
 
-    configureTexture() {
+    configureTexture(mipmaps=false) {
       const gl=this.gl;
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mipmaps ? gl.NEAREST_MIPMAP_LINEAR : gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (mipmaps) {
+        gl.generateMipmap(gl.TEXTURE_2D);
+        const ext=gl.getExtension('EXT_texture_filter_anisotropic');
+        if (ext) gl.texParameterf(gl.TEXTURE_2D,ext.TEXTURE_MAX_ANISOTROPY_EXT,
+          Math.min(4,gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+      }
     }
 
-    refreshAtlas() {
+    refreshAtlas(paletteOnly=false) {
       this.edgeCache=new Map();
       const gl=this.gl;
       gl.activeTexture(gl.TEXTURE0);
+      if (this.padded && !paletteOnly) {
+        // Repeat each terrain tile into its own gutters. Palette texels, icons
+        // and the non-power-of-two crack atlas always use nearest sampling.
+        const padded=document.createElement('canvas');
+        padded.width=padded.height=4*ATLAS;
+        const ctx=padded.getContext('2d');
+        for (let y=0;y<4;y++) for (let x=0;x<COLS;x++) {
+          for (let j=0;j<4;j++) for (let i=0;i<4;i++) {
+            ctx.drawImage(this.atlas,x*TILE,y*TILE,TILE,TILE,(4*x+i)*TILE,(4*y+j)*TILE,TILE,TILE);
+          }
+        }
+        gl.bindTexture(gl.TEXTURE_2D,this.terrainTexture);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,padded);
+        this.configureTexture(true);
+      }
       gl.bindTexture(gl.TEXTURE_2D,this.texture);
       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,this.atlas);
       this.onAtlasUpdated?.();
@@ -795,24 +974,19 @@
     }
 
     // Palette texels let all articulated boxes share the terrain fog shader and one draw.
-    drawPlayer(model) { this.drawDynamic(buildPlayerVertices(model)); }
+    drawPlayer(model) {
+      this.dynamicWriter?.reset();
+      const vertices=buildPlayerVertices(model,this.dynamicWriter);
+      this.drawDynamic(vertices.view?.()??vertices);
+    }
 
     drawFallingBlocks(fallingBlocks) { this.drawDynamic(buildFallingBlockVertices(fallingBlocks)); }
 
     drawAnimals(animals,time=0,arrows=[]) {
       if (!animals.length && !arrows.length) return;
-      const vertices=[];
-      let dirty=false;
-      const colorToTile=hex=>{
-        const color=hex.toLowerCase(),existing=palette.indexOf(color);
-        if (existing!==-1) return existing;
-        if (palette.length>=255) return GREEN+2;
-        const index=palette.push(color)-1,ctx=this.atlas.getContext('2d');
-        ctx.fillStyle=color;
-        ctx.fillRect(index,ATLAS-1,1,1);
-        dirty=true;
-        return index;
-      };
+      const vertices=this.dynamicWriter??[], before=palette.length;
+      vertices.reset?.();
+      const colorToTile=this.particleOptions?.colorToTile??(hex=>paletteTile(this,hex));
       for (const a of arrows) {
         if (a.kind && a.kind!=='arrow') {
           const dragon=a.kind==='dragon_fireball',size=a.kind==='fireball'?.32:.6;
@@ -836,6 +1010,26 @@
         shaft(-.78,.14,.09,1);
       }
       for (const e of animals) {
+        if (e.species==='ender_dragon' && e.healingCrystal) {
+          const [cx,cy,cz]=e.healingCrystal;
+          const dx=e.x-cx,dy=e.y+1.8-cy,dz=e.z-cz;
+          const horizontal=Math.hypot(dx,dz),length=Math.hypot(horizontal,dy)||1;
+          const ux=horizontal?dz/horizontal:1,uz=horizontal?-dx/horizontal:0;
+          const width=.14+.035*Math.sin(time*12);
+          // Draw both windings: entity geometry uses back-face culling.
+          const strip=(x,y,z,color)=>{
+            const u=(colorToTile(color)+.5)/ATLAS,v=1-.5/ATLAS;
+            for (const side of [-1,1]) {
+              const a=x*width*side,b=y*width*side,c=z*width*side;
+              vertices.push(cx-a,cy-b,cz-c,u,v,-1.12);
+              vertices.push(cx+a,cy+b,cz+c,u,v,-1.12);
+              vertices.push(e.x+a,e.y+1.8+b,e.z+c,u,v,-1.12);
+              vertices.push(e.x-a,e.y+1.8-b,e.z-c,u,v,-1.12);
+            }
+          };
+          strip(ux,0,uz,'#a34cff');
+          strip(dy*uz/length,horizontal/length,-dy*ux/length,'#fbeaff');
+        }
         const fuse=e.fuse ? e.fuse/game.species[e.species].fuseTime : 0;
         const flash=fuse && Math.sin(fuse*32)>0;
         const h=game.species[e.species].height*(1+.1*fuse), c=Math.cos(e.yaw),s=Math.sin(e.yaw);
@@ -918,27 +1112,34 @@
           box(0,.54,-.68,.11,.15,.08,4);
         } else if (pig || cow) box(0,.6,-.68,.28,.15,.1,pig?8:2);
       }
-      if (dirty) this.refreshAtlas();
-      this.drawDynamic(vertices);
+      if (palette.length!==before) this.refreshAtlas(true);
+      this.drawDynamic(vertices.view?.()??vertices);
     }
 
     drawDynamic(vertices) {
       const gl=this.gl, quads=vertices.length/QUAD_FLOATS;
       if (!quads) return;
+      const data=vertices instanceof Float32Array ? vertices : new Float32Array(vertices);
+      if (quads>MAX_QUADS) {
+        for (let start=0;start<data.length;start+=MAX_QUADS*QUAD_FLOATS)
+          this.drawDynamic(data.subarray(start,start+MAX_QUADS*QUAD_FLOATS));
+        return;
+      }
       const batch=this.dynamicBatch??={vertex:gl.createBuffer(),index:gl.createBuffer(),capacity:0};
       if (quads>batch.capacity) {
-        batch.capacity=quads*2;
+        batch.capacity=Math.min(MAX_QUADS,quads*2);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,batch.index);
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,quadIndices(batch.capacity),gl.STATIC_DRAW);
       }
       gl.bindBuffer(gl.ARRAY_BUFFER,batch.vertex);
-      gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(vertices),gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER,data,gl.DYNAMIC_DRAW);
       batch.count=quads*6;
       this.drawBatch(batch);
     }
 
     drawDrops(drops,time=0) {
-      const vertices=[];
+      const vertices=this.dynamicWriter??[];
+      vertices.reset?.();
       for (const d of drops) {
         const block=blocks[d.itemId], icon=game.Textures.getTileForItem(d.itemId);
         if (icon==null) continue;
@@ -955,7 +1156,52 @@
           }
         }
       }
-      this.drawDynamic(vertices);
+      this.drawDynamic(vertices.view?.()??vertices);
+    }
+
+    drawParticles(particles,camera,time) {
+      if (!particles?.count) return;
+      const before=palette.length;
+      this.dynamicWriter.reset();
+      particles.buildVertices(camera.yaw,camera.pitch,this.particleOptions);
+      if (before!==palette.length) this.refreshAtlas(true);
+      this.drawDynamic(this.dynamicWriter.view());
+    }
+
+    drawClouds(eye,time) {
+      const {gl,dynamicWriter:writer}=this;
+      writer.reset();
+      this.clouds.buildVertices(eye,time,this.cloudOptions);
+      gl.enable(gl.BLEND);
+      gl.depthMask(false);
+      this.drawDynamic(writer.view());
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
+
+    drawShadows(world,animals,playerModel) {
+      const {dynamicWriter:writer,gl,uniforms}=this;
+      if (!writer || (!animals.length && !playerModel)) return;
+      writer.reset();
+      for (let i=0;i<animals.length+(playerModel?1:0);i++) {
+        const e=animals[i], x=e?e.x:playerModel.position[0],y=e?e.y:playerModel.position[1],z=e?e.z:playerModel.position[2];
+        const ground=contactShadowY(world,x,y,z);
+        if (ground===null) continue;
+        const r=e?Math.min(1.3,(game.species[e.species]?.radius??.32)*1.55):.48;
+        const alpha=.38*(1-Math.max(0,y-ground)/3.1);
+        for (const [a,,b] of FACES[2].points) {
+          const u=2*a-1,v=2*b-1;
+          writer.push(x+r*u,ground,z+r*v,u,v,alpha);
+        }
+      }
+      if (!writer.length) return;
+      gl.enable(gl.BLEND);
+      gl.depthMask(false);
+      gl.uniform1f(uniforms.Shadow,1);
+      this.drawDynamic(writer.view());
+      gl.uniform1f(uniforms.Shadow,0);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
     }
 
     drawWeather(weather,eye,time=0,world) {
@@ -981,6 +1227,7 @@
       gl.uniformMatrix4fv(uniforms.Matrix,false,matrix);
       gl.uniform3fv(uniforms.Eye,eye);
       gl.uniform3fv(uniforms.Sky,sky);
+      gl.uniform3fv(uniforms.Horizon,this.horizon??sky);
       gl.uniform2fv(uniforms.Fog,fog);
       gl.uniform1f(uniforms.Light,lightScale);
       gl.uniform1i(uniforms.Atlas,0);
@@ -1035,19 +1282,9 @@
         const margin=hand.heldId ? .48 : 0;
         pose.x*=Math.min(1,Math.max(0,(aspect-margin)/(1.3-margin)));
       }
-      let dirty=false;
-      const colorToTile=hex=>{
-        const color=hex.toLowerCase(),existing=palette.indexOf(color);
-        if (existing!==-1) return existing;
-        if (palette.length>=255) return GREEN+2;
-        const index=palette.push(color)-1,ctx=this.atlas.getContext('2d');
-        ctx.fillStyle=color;
-        ctx.fillRect(index,ATLAS-1,1,1);
-        dirty=true;
-        return index;
-      };
+      const before=palette.length, colorToTile=hex=>paletteTile(this,hex);
       const vertices=buildHandVertices(hand,pose,edges,colorToTile);
-      if (dirty) this.refreshAtlas();
+      if (palette.length!==before) this.refreshAtlas(true);
       const translucent=hand.isBlock && blocks[hand.heldId]?.translucent;
       if (translucent) {
         // Draw the opaque arm behind the glass before blending its faces.
@@ -1057,6 +1294,21 @@
       this.drawDynamic(vertices);
       if (translucent) gl.disable(gl.BLEND);
       this.attributes.forEach(attribute=>gl.disableVertexAttribArray(attribute));
+    }
+
+    drawSky(matrix,eye,sky) {
+      const {gl,uniforms,dynamicWriter:writer}=this;
+      writer.reset();
+      for (const face of FACES) for (const [x,y,z] of face.points)
+        writer.push(eye[0]+(x-.5)*200,eye[1]+(y-.5)*200,eye[2]+(z-.5)*200,0,0,1);
+      this.useAtlasProgram(matrix,eye,sky,[0,1],1,1);
+      gl.uniform1f(uniforms.SkyPass,1);
+      gl.depthMask(false);
+      gl.disable(gl.CULL_FACE);
+      this.drawDynamic(writer.view());
+      gl.enable(gl.CULL_FACE);
+      gl.depthMask(true);
+      gl.uniform1f(uniforms.SkyPass,0);
     }
 
     drawCelestials(atmosphere,eye,matrix) {
@@ -1103,6 +1355,10 @@
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const projection = game.perspective(70 * Math.PI / 180, width / height, 0.065, 260);
       const matrix = this.matrix = game.multiply(projection, game.view(eye, yaw, pitch));
+      const twilight=Math.max(0,1-3*Math.abs(atmosphere?.sunDirection?.[1]??1))*(atmosphere?.celestialAlpha??1);
+      this.horizon=underwater?sky:world.dimension==='nether'?[.43,.062,.045]:world.dimension==='end'?[.17,.085,.24]:
+        sky.map((value,i)=>value+([1,.38,.23][i]-value)*twilight*.48);
+      if (this.dynamicWriter && !underwater && (dimensionSky || twilight)) this.drawSky(matrix,eye,sky);
       if (!underwater && atmosphere?.sunDirection) this.drawCelestials(atmosphere,eye,matrix);
       const planes = game.frustum(matrix);
       const visible = [];
@@ -1115,12 +1371,26 @@
 
       const fog=lava ? [.5,6] : underwater ? [1,19] : [atmosphere?.fogNear??23,atmosphere?.fogFar??46];
       const lightScale=world.dimension==='nether'?1.4:atmosphere?.lightScale??1;
+      const time=extras.time??0;
+      if (this.clouds && world.dimension==='overworld' && !underwater) {
+        this.useAtlasProgram(matrix,eye,sky,[145,245],lightScale,.66);
+        this.drawClouds(eye,time);
+      }
       this.useAtlasProgram(matrix,eye,sky,fog,lightScale,1);
+      gl.uniform1f(uniforms.Time,time);
+      gl.uniform1f(uniforms.Tiled,1);
+      gl.uniform1f(uniforms.FluidAnim,1);
+      if (this.padded) gl.bindTexture(gl.TEXTURE_2D,this.terrainTexture);
       for (const chunk of visible) chunk.mesh.opaque.forEach(batch => this.drawBatch(batch));
+      if (this.padded) gl.bindTexture(gl.TEXTURE_2D,this.texture);
+      gl.uniform1f(uniforms.Tiled,0);
+      gl.uniform1f(uniforms.FluidAnim,0);
+      this.drawShadows(world,animals,extras.playerModel);
       this.drawAnimals(animals,extras.time,extras.arrows);
       if (extras.playerModel) this.drawPlayer(extras.playerModel);
       if (extras.fallingBlocks?.length) this.drawFallingBlocks(extras.fallingBlocks);
       if (extras.drops?.length) this.drawDrops(extras.drops,extras.time);
+      if (extras.particles?.count) this.drawParticles(extras.particles,extras.camera??{yaw,pitch},time);
       if (extras.mining?.progress>0) this.drawMiningOverlay(extras.mining,matrix,eye,sky,fog,lightScale);
 
       this.updateWater(visible.flatMap(chunk => chunk.mesh.water), game.direction(yaw, pitch));
@@ -1128,7 +1398,11 @@
       gl.enable(gl.BLEND);
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
+      if (this.padded) gl.bindTexture(gl.TEXTURE_2D,this.terrainTexture);
+      gl.uniform1f(uniforms.FluidAnim,1);
       for (let i = 0; i * MAX_QUADS < this.waterFaces.length; i++) this.drawBatch(this.waterBuffers[i]);
+      gl.uniform1f(uniforms.FluidAnim,0);
+      if (this.padded) gl.bindTexture(gl.TEXTURE_2D,this.texture);
       if (!underwater && !dimensionSky) this.drawWeather(extras.weather,eye,extras.time,world);
       gl.depthMask(true);
       gl.enable(gl.CULL_FACE);
@@ -1150,5 +1424,5 @@
     }
   }
 
-  Object.assign(game, { AO_CURVE, vertexAO, buildMesh, Renderer, createAtlas, createCrackAtlas, getCrackStage, computeHandPose, buildHandVertices, buildPlayerVertices, buildFallingBlockVertices });
+  Object.assign(game, { AO_CURVE, vertexAO, buildMesh, meshLighting, contactShadowY, Renderer, createAtlas, createCrackAtlas, getCrackStage, computeHandPose, buildHandVertices, buildPlayerVertices, buildFallingBlockVertices });
 })();

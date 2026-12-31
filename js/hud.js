@@ -126,7 +126,7 @@
 
   function createHudController({window,document,audio,scheduleSave,stopMining,onClose}) {
     const game=window.VoxelCraft;
-    const {PHASES,WATER,clamp}=game;
+    const {PHASES,WATER}=game;
     let state,player,drops,handState,renderer,world,animals;
     const crosshair = document.querySelector('#crosshair');
     const hotbar = document.querySelector('#hotbar');
@@ -136,20 +136,31 @@
     const byId=id=>document.getElementById(id);
     const picker=byId('picker');
     const hearts=byId('hearts'), bubbles=byId('air'), flash=byId('flash');
-    const meter=(parent,symbol)=>Array.from({length:10},()=>{
-      const icon=document.createElement('i');
-      icon.textContent=symbol;
-      parent.append(icon);
-      return icon;
-    });
-    meter(hearts,'♥');
-    const drumsticks=meter(byId('hunger'),'🍗');
+    const hunger=byId('hunger');
+    function meter(parent,property,shape,highlight) {
+      for (let i=0;i<10;i++) {
+        const icon=document.createElement('i');
+        icon.style.setProperty('--index',String(i));
+        icon.innerHTML=`<svg aria-hidden="true" viewBox="0 0 10 10">
+          <path fill="#39404a" stroke="#10151e" stroke-width="1" d="${shape}"/>
+          <g class="filled"><path fill="currentColor" d="${shape}"/><path fill="#fff3d8" d="${highlight}"/></g>
+        </svg>`;
+        parent.append(icon);
+      }
+      return value=>{
+        parent.setAttribute('aria-valuenow',String(value));
+        parent.style.setProperty(property,value*5+'%');
+      };
+    }
+    const setHealth=meter(hearts,'--hp','M1 2h1V1h2v1h2V1h2v1h1v4H8v1H7v1H6v1H4V8H3V7H2V6H1z','M2 2h2v1H3v1H2z');
+    const setHunger=meter(hunger,'--food','M1 7h1V6h1V3h1V2h1V1h3v1h1v3H8v1H7v1H4v1H3v1H1z','M1 7h2V6h1v2H3v1H1zM5 2h2v1H5z');
     const cameraStatus=byId('camera-status');
+    const cameraModeEl=cameraStatus.firstElementChild;
     const timeStatus=byId('time-status'), tooltip=byId('slot-tooltip');
     const cameraLabels={first:'1st Person','third-back':'3rd Back','third-front':'3rd Front'};
     let station=0,grid=[],chest=null,cursorStack=null,cursorOrigin=null,rightDrag=null;
     const cursorIcon=byId('drag-cursor'), armorMeter=byId('armor');
-    meter(armorMeter,'🛡︎');
+    const setArmor=meter(armorMeter,'--defense','M1 1h8v5H8v1H7v1H6v1H4V8H3V7H2V6H1z','M2 2h6v1H3v3H2z');
     document.addEventListener('contextmenu',event=>{if (!picker.hidden) event.preventDefault();});
     let dragActive=false,pendingPickerRefresh=false;
     const equipDuration=.18;
@@ -158,7 +169,7 @@
       slot.textContent='';
       slot.className='slot';
       slot.title=getItemDef(stack?.id)?.name??'Empty';
-      slot.setAttribute('aria-label',`${number??''} ${slot.title} ${stack?.count??''}`);
+      slot.setAttribute('aria-label',`${number??''} ${slot.title} ${stack?.count??''}`.trim());
       if (number) {
         const label=document.createElement('span');
         label.textContent=number;
@@ -232,6 +243,7 @@
       stopMining();
       document.exitPointerLock();
       renderPicker();
+      byId('close-picker').focus?.();
     }
 
     function putBack(inv,stack,origin=null) {
@@ -270,33 +282,46 @@
     // Native drag reserves one item by index. Clicked ingredients are detached stacks.
     function inventoryAfterCraft(result,indices) {
       const next=state.inventory.map(s=>s && {...s});
-      for (const i of indices??grid) if (Number.isInteger(i) && !consumeFromSlots(next,i)) return;
+      for (const i of indices) if (!consumeFromSlots(next,i)) return;
       if (putBack(next,cursorStack,cursorOrigin) || addItemToSlots(next,result)) return null;
       return next;
     }
 
-    function produce(result,indices=null) {
+    function produce(result,indices,useGrid) {
       const next=inventoryAfterCraft(result,indices);
-      if (!next) {
-        byId('craft-note').textContent='Make room for the output first.';
-        return;
-      }
+      if (!next) return false;
       state.inventory=next;
       grid=grid.map(cell=>{
         if (Number.isInteger(cell)) return null;
-        if (indices || !cell) return cell;
+        if (!useGrid || !cell) return cell;
         return cell.count>1 ? {...cell,count:cell.count-1} : null;
       });
       cursorStack=cursorOrigin=null;
+      return true;
+    }
+
+    function craft(event,result,ingredients,useGrid=false) {
+      const def=getItemDef(result.id), limit=event?.shiftKey ? def.maxStack : result.count;
+      let total=0;
+      while (total+result.count<=limit) {
+        const plan=resolveIngredients(state.inventory,ingredients,useGrid,station===I.FURNACE);
+        if (!plan || !produce(result,plan.indices,useGrid)) break;
+        total+=result.count;
+      }
+      if (!total) {
+        byId('craft-note').textContent='Make room for the output first.';
+        return;
+      }
       changed();
       renderPicker();
-      byId('craft-note').textContent=`Made ${result.count} × ${getItemDef(result.id).name}`;
+      byId('craft-note').textContent=`${station===I.FURNACE?'Smelted':'Crafted'} ${total} ${def.name}`;
     }
 
     function renderPicker() {
       const active=document.activeElement;
       const key=active && picker.contains(active) && active.dataset.focusKey;
       cursorIcon.hidden=!cursorStack;
+      trash.disabled=!cursorStack;
       paint(cursorIcon,cursorStack);
       cursorIcon.className='slot drag-cursor';
       populatePicker();
@@ -319,6 +344,9 @@
       if (food) lines.push(`Hunger +${food.hunger} · Saturation +${food.saturation}`);
       if (isBlock) lines.push('Block');
       if (fuelTime) lines.push(`Fuel · ${fuelTime}s burn time`);
+      if (stack.id===I.FLINT_AND_STEEL) lines.push('Right-click an Obsidian frame (2×3+ interior) to light a Nether portal');
+      if (stack.id===I.EYE_OF_ENDER) lines.push('Right-click an End Portal Frame with a clear 3×3 space to open The End');
+      if (stack.id===I.BED) lines.push('Right-click to set respawn point and sleep through night or storms');
       return lines.join('\n');
     }
 
@@ -331,7 +359,9 @@
         const group=def.isBlock?'Blocks':def.tool?'Tools':def.armor?'Armor':def.food?'Food':'Materials';
         if ((category!=='All' && category!==group) || !def.name.toLowerCase().includes(query)) continue;
         const b=document.createElement('button');
-        paint(b,createStack(def.id));
+        const item=createStack(def.id);
+        paint(b,item);
+        hover(b,item);
         b.onclick=event=>{
           const stack=createStack(def.id,def.maxStack);
           if (event?.shiftKey) {
@@ -355,11 +385,53 @@
       if (!list.children.length) list.textContent='No matching items.';
     }
     catalogSearch.oninput=catalogFilter.onchange=renderCatalog;
-    byId('creative-trash').onclick=()=>{
+    const trash=byId('creative-trash');
+    trash.onclick=()=>{
+      if (!cursorStack) return;
       cursorStack=cursorOrigin=rightDrag=null;
       changed();
       renderPicker();
+      byId('craft-note').textContent='Cleared carried stack';
     };
+
+    let tooltipWidth,tooltipHeight,tooltipViewport;
+    function hover(b,stack,visit=null) {
+      const title=b.title;
+      let description;
+      function show(x,y) {
+        if (!tooltip || !stack) return;
+        if (b.title) b.title='';
+        description??=describe(stack);
+        if (tooltip.hidden) tooltip.hidden=false;
+        if (tooltip.textContent!==description || tooltipViewport!==window.innerWidth) {
+          tooltip.textContent=description;
+          tooltipViewport=window.innerWidth;
+          tooltipWidth=tooltip.offsetWidth;
+          tooltipHeight=tooltip.offsetHeight;
+        }
+        tooltip.style.left=Math.max(4,Math.min(x,window.innerWidth-tooltipWidth-8))+'px';
+        tooltip.style.top=Math.max(4,Math.min(y,window.innerHeight-tooltipHeight-8))+'px';
+      }
+      function move(event) {
+        visit?.(event);
+        if (!event.buttons && event.clientX!=null) show(event.clientX+18,event.clientY+18);
+      }
+      function hide() {
+        b.title=title;
+        if (tooltip) tooltip.hidden=true;
+      }
+      b.addEventListener('mouseenter',move);
+      b.addEventListener('mousemove',move);
+      b.addEventListener('mouseleave',hide);
+      b.onfocus=()=>{
+        const rect=b.getBoundingClientRect();
+        show(rect.right+6,rect.top);
+        if (stack && tooltip && rect.right+6+tooltipWidth>window.innerWidth-8) {
+          tooltip.style.left=Math.max(4,rect.left-tooltipWidth-6)+'px';
+        }
+      };
+      b.onblur=hide;
+    }
 
     function populatePicker() {
       if (tooltip) tooltip.hidden=true;
@@ -367,7 +439,7 @@
       const catalog=!station && state.gameMode==='creative';
       byId('station').textContent=catalog?'Creative Catalog':getItemDef(station)?.name??'Survival inventory';
       byId('instructions').textContent=catalog?'Click for a full stack. Shift-click to add it to your inventory.':'Click to move. Shift-click to transfer. Right-click to split. Right-drag to place one per slot.';
-      byId('craft-note').textContent=cursorStack ? `Carrying: ${cursorStack.count} × ${getItemDef(cursorStack.id).name}` : chest || catalog ? '' : 'Click the output to collect it.';
+      byId('craft-note').textContent=cursorStack ? `Carrying: ${cursorStack.count} × ${getItemDef(cursorStack.id).name}` : chest || catalog ? '' : craftHint;
       for (const id of ['belt','backpack','grid','output','choices','armor-slots','chest']) byId(id).textContent='';
       const slotsFor=kind=>kind==='armor' ? state.armor : kind==='chest' ? chest : kind==='grid' ? grid : inv;
       const button=(parent,stack,action,number)=>{
@@ -379,24 +451,6 @@
         byId(parent).append(b);
         return b;
       };
-      function hover(b,stack,visit=null) {
-        const title=b.title;
-        const move=event=>{
-          visit?.(event);
-          if (!tooltip || !stack || event.buttons || event.clientX==null) return;
-          b.title='';
-          tooltip.textContent=describe(stack);
-          tooltip.hidden=false;
-          tooltip.style.left=Math.max(4,Math.min(event.clientX+18,window.innerWidth-tooltip.offsetWidth-8))+'px';
-          tooltip.style.top=Math.max(4,Math.min(event.clientY+18,window.innerHeight-tooltip.offsetHeight-8))+'px';
-        };
-        b.addEventListener('mouseenter',move);
-        b.addEventListener('mousemove',move);
-        b.addEventListener('mouseleave',()=>{
-          b.title=title;
-          if (tooltip) tooltip.hidden=true;
-        });
-      }
       let dragPayload=null, dragging=null, dropTarget=null;
       function clearDrag(refresh=true) {
         if (dragging) delete dragging.dataset.dragging;
@@ -587,7 +641,9 @@
         draggable(b,'grid',k,cells[k]);
       });
       const match=furnace?Crafting.smeltOnce(...cells):Crafting.matchGrid(cells,size);
-      button('output',match?.result,()=>produce(match.result)).disabled=!match;
+      button('output',match?.result,event=>{
+        if (match) craft(event,match.result,furnace?new Map([[cells[0].id,1]]):match.recipe.ingredients,true);
+      }).disabled=!match;
       byId('recipe-title').textContent=furnace?'Smelting':'Quick Craft';
       renderBook(inv,station);
       const choices=byId('choices');
@@ -603,33 +659,49 @@
         b.dataset.focusKey=`recipe-${result.id}`;
         b.textContent=`${result.count} × ${getItemDef(result.id).name}`;
         b.title=Array.from(ingredients,([id,n])=>`${n} × ${getItemDef(id).name}`).join(', ');
-        b.onclick=()=>produce(result,ingredientIndices(inv,ingredients));
+        b.onclick=event=>craft(event,result,ingredients);
         choices.append(b);
       }
     }
 
-    // Resolve each requirement to concrete slots before committing via produce().
-    /** @param {ItemStack[]} inv @param {Map<number,number>} ingredients */
-    function ingredientIndices(inv,ingredients,smelt=false) {
+    // Spend staged items first. A drag reservation still counts against its inventory slot.
+    function resolveIngredients(inv,ingredients,useGrid,smelt) {
       const indices=[];
-      for (const [id,n] of ingredients) {
+      const needed=new Map(ingredients);
+      let fuel;
+      if (useGrid) for (const [k,cell] of grid.entries()) {
+        if (cell==null) continue;
+        const reserved=Number.isInteger(cell), item=reserved?inv[cell]:cell;
+        if (smelt && k===1) {
+          if (!getItemDef(item.id).fuelTime) return null;
+          fuel=item;
+        } else {
+          if (!needed.get(item.id)) return null;
+          needed.set(item.id,needed.get(item.id)-1);
+        }
+        if (reserved) indices.push(cell);
+      }
+      const available=i=>inv[i].count-indices.filter(index=>index===i).length;
+      for (const [id,n] of needed) {
         let left=n;
         for (let i=0;i<inv.length && left;i++) {
           if (inv[i]?.id!==id) continue;
-          const take=Math.min(left,inv[i].count);
+          const take=Math.min(left,available(i));
           indices.push(...Array(take).fill(i));
           left-=take;
         }
         if (left) return null;
       }
-      if (smelt) {
-        const fuel=inv.findIndex((s,i)=>s && getItemDef(s.id).fuelTime>0 && (i!==indices[0] || s.count>1));
-        if (fuel<0) return null;
-        indices.push(fuel);
+      if (smelt && !fuel) {
+        const index=inv.findIndex((s,i)=>s && getItemDef(s.id).fuelTime>0 && available(i)>0);
+        if (index<0) return null;
+        indices.push(index);
+        fuel=inv[index];
       }
-      return indices;
+      return {indices,fuel};
     }
 
+    const craftHint='Click the output to collect it. Shift-click to make up to a stack.';
     const book=byId('recipe-book'), search=byId('recipe-search'), filter=byId('recipe-filter');
     const craftTab=byId('recipe-tab-craft'), bookTab=byId('recipe-tab-book');
     function showBook(open) {
@@ -640,8 +712,8 @@
       bookTab?.setAttribute('aria-pressed',String(open));
       if (open) renderBook(state.inventory,station);
       if (!cursorStack) byId('craft-note').textContent=open
-        ? 'Click a ready recipe to make it, or check what you need.'
-        : 'Click the output to collect it.';
+        ? 'Click a ready recipe to make it. Shift-click to make up to a stack.'
+        : craftHint;
     }
     if (craftTab) craftTab.onclick=()=>showBook(false);
     if (bookTab) bookTab.onclick=()=>showBook(true);
@@ -662,8 +734,9 @@
         const smelt=recipe.type==='smelt';
         const group=smelt?'Smelting':def.tool?'Tools':def.armor?'Armor':def.isBlock?'Blocks':'Materials';
         if (category!=='All' && category!==group) continue;
-        const indices=ingredientIndices(inv,ingredients,smelt);
-        const fuel=smelt && indices ? getItemDef(inv[indices[1]].id).name : 'fuel';
+        const useGrid=smelt && station===I.FURNACE;
+        const plan=resolveIngredients(inv,ingredients,useGrid,smelt);
+        const fuel=plan?.fuel ? getItemDef(plan.fuel.id).name : 'fuel';
         const needs=Array.from(ingredients,([id,n])=>`${n} × ${getItemDef(id).name}`).join(', ')+(smelt?`, 1 × ${fuel}`:'');
         if (!`${def.name} ${needs}`.toLowerCase().includes(query)) continue;
         const large=pattern && (pattern.length>2 || pattern[0].length>2);
@@ -679,16 +752,18 @@
         detail.textContent=`${needs} · ${fits?'Fits':'Requires'} ${where}`;
         label.append(detail);
         b.append(icon,label);
-        if (indices) {
+        if (plan) {
           const ready=document.createElement('strong');
-          const room=fits && inventoryAfterCraft(result,indices);
+          const room=fits && inventoryAfterCraft(result,plan.indices);
           ready.textContent=!fits ? 'Ingredients ready' : room ? 'Ready' : 'No space';
           ready.title=!fits ? `Use ${where}` : room ? 'Make this now' : 'Free an inventory slot first';
           if (!room) ready.className='pending';
           b.append(ready);
         }
-        b.onclick=()=>{
-          if (fits && indices) produce(result,indices);
+        b.onclick=event=>{
+          if (fits && plan) craft(event,result,ingredients,useGrid);
+          else if (useGrid && grid.some(cell=>cell!=null) && resolveIngredients(inv,ingredients,false,true))
+            byId('craft-note').textContent='Clear the furnace slots to smelt this recipe.';
           else byId('craft-note').textContent=fits ? `Needs ${needs}` : `Use ${where} · ${needs}`;
         };
         list.append(b);
@@ -703,7 +778,7 @@
     function paintHint() {
       if (hintButton) hintButton.textContent=collapsed?'Show hint':'Hide hint';
       if (!hint) return;
-      hint.textContent=collapsed?'H Show controls':'F5/V Camera · E Craft · Q Drop · T Weather · N Time · M Mute · H Hide';
+      hint.textContent=collapsed?'H Show controls':'F5/V Camera · E Craft · Q Drop · M Mute · H Hide';
       hint.setAttribute('aria-expanded',String(!collapsed));
     }
     function toggleHint() {
@@ -741,7 +816,7 @@
         tips.push('SQLite unavailable; saving to localStorage in this browser.');
       } else if (storage==='Off') {
         labels.push('Unsaved session');
-        tips.push('Browser storage unavailable. Export your world before leaving.');
+        tips.push('This browser can’t save your world. Choose Export save before you leave or reload.');
       }
       for (const el of [byId('runtime-status'),byId('menu-runtime')]) if (el) {
         el.hidden=!labels.length;
@@ -756,21 +831,28 @@
     }
     byId('close-picker').onclick=closePicker;
     for (let id = 1; id <= 9; id++) {
-      const slot = document.createElement('div');
+      const slot = document.createElement('button');
+      slot.type='button';
+      slot.onclick=()=>select(id);
       hotbar.append(slot);
       slots.push(slot);
     }
 
     function positionCursor(event) {
-      if (event?.clientX==null) return;
+      if (event?.clientX==null || (event.clientX===0 && event.clientY===0)) return;
       cursorIcon.style.left=event.clientX+'px';
       cursorIcon.style.top=event.clientY+'px';
     }
-    const debug=byId('debug-hud');
+    const debugEl=byId('debug-hud'), vitalsEl=byId('vitals'), weatherEl=byId('weather-status');
+    const cooldownEl=byId('cooldown'), hitEl=byId('hit');
+    const bossBarEl=byId('boss-bar'), bossHealthEl=byId('boss-health');
+    let bossLabelEl=bossBarEl?.firstChild;
+    let lastHp,lastDefense,lastHunger,lastAir,lastBubbles,lastFlash,lastWeather,lastDebug,lastBoss;
+    let lastCreative,lastCooldown,lastHit,lastCamera,lastTime;
     let debugging=false, fps=0;
     function toggleDebug() {
       debugging=!debugging;
-      debug.hidden=!debugging;
+      debugEl.hidden=!debugging;
       if (debugging) updateDebug();
     }
     function updateDebug() {
@@ -778,37 +860,66 @@
       const facing=['North','East','South','West'][Math.round(player.yaw*2/Math.PI)&3];
       const mode=state.gameMode==='creative'?'Creative':'Survival';
       const motion=player.flying?' · Flying':player.sneaking?' · Sneaking':'';
-      debug.textContent=[`XYZ: ${player.position.map(n=>n.toFixed(1)).join(', ')}`,
+      const text=[`XYZ: ${player.position.map(n=>n.toFixed(1)).join(', ')}`,
         `Dimension: ${game.dimensionNames[world.dimension]??'Overworld'}`,
         `Chunk: ${game.chunkCoord(x)}, ${game.chunkCoord(z)}`,`Biome: ${world.biomeAt(Math.floor(x),Math.floor(z))}`,
         `Mode: ${mode}${motion}`,`Facing: ${facing}`,`FPS: ${Math.round(fps)}`,`Entities: ${animals.entities.length}`].join('\n');
+      if (text!==lastDebug) debugEl.textContent=lastDebug=text;
     }
-    const bossBar=byId('boss-bar'),bossHealth=byId('boss-health');
     function updateHud({camera,weather,eyeLiquid,cooldown,dt}) {
-      if (bossBar) {
+      if (bossBarEl) {
         const dragon=animals?.entities.find(e=>e.species==='ender_dragon' && e.hp>0);
-        bossBar.hidden=!dragon;
-        if (dragon) bossHealth.value=dragon.hp;
+        if (lastBoss===undefined || Boolean(lastBoss)!==Boolean(dragon)) bossBarEl.hidden=!dragon;
+        if (dragon) {
+          if (lastBoss?.hp!==dragon.hp) bossHealthEl.value=dragon.hp;
+          const label=dragon.healingCrystal?'Ender Dragon · Healing!':
+            dragon.attackPhase==='breath'?'Ender Dragon · Dragon Breath!':
+            dragon.attackPhase==='dive'?'Ender Dragon · Dive Attack!':'Ender Dragon';
+          if (lastBoss?.label!==label) {
+            bossBarEl.title=label;
+            bossLabelEl??=bossBarEl.firstChild;
+            if (bossLabelEl?.nodeType===3) bossLabelEl.nodeValue=label;
+          }
+          if (lastBoss?.hp!==dragon.hp || lastBoss?.label!==label) lastBoss={hp:dragon.hp,label};
+        } else lastBoss=null;
       }
       if (dt>0) fps=fps ? fps*.9+.1/dt : 1/dt;
       if (debugging) updateDebug();
-      byId('vitals').hidden=player.gameMode==='creative';
-      const cameraLabel=cameraLabels[camera.mode]+' · F5/V';
-      if (cameraStatus.textContent!==cameraLabel) cameraStatus.textContent=cameraLabel;
-      const timeLabel=weather.getTimeLabel()+' · N';
-      if (timeStatus && timeStatus.textContent!==timeLabel) timeStatus.textContent=timeLabel;
-      hearts.style.setProperty('--hp',player.hp*5+'%');
+      const creative=player.gameMode==='creative';
+      if (creative!==lastCreative) vitalsEl.hidden=lastCreative=creative;
+      if (camera.mode!==lastCamera) {
+        lastCamera=camera.mode;
+        if (cameraModeEl) cameraModeEl.textContent=cameraLabels[lastCamera];
+        else cameraStatus.textContent=cameraLabels[lastCamera]+' · F5/V';
+      }
+      const time=weather.getTimeLabel();
+      if (timeStatus && time!==lastTime) {
+        lastTime=time;
+        timeStatus.textContent=time+' · N';
+      }
+      if (player.hp!==lastHp) setHealth(lastHp=player.hp);
       const defense=game.getArmorDefense(state.armor);
-      armorMeter.hidden=!defense;
-      armorMeter.style.setProperty('--defense',defense*5+'%');
-      drumsticks.forEach((icon,i)=>icon.style.opacity=.22+.78*clamp((player.hunger.hunger-i*2)/2,0,1));
-      const badge=byId('weather-status'), label=weather.type+' · T';
-      if (badge.textContent!==label) badge.textContent=label;
-      byId('cooldown').hidden=!player.attackCooldown;
-      byId('cooldown').value=1-player.attackCooldown/cooldown;
-      byId('hit').hidden=!player.swingTimer;
-      bubbles.textContent=eyeLiquid===WATER?'◉'.repeat(Math.ceil(player.air)):'';
-      flash.style.opacity=player.flash;
+      if (defense!==lastDefense) {
+        if (lastDefense===undefined || !!defense!==!!lastDefense) armorMeter.hidden=!defense;
+        setArmor(lastDefense=defense);
+      }
+      if (player.hunger.hunger!==lastHunger) setHunger(lastHunger=player.hunger.hunger);
+      if (weather.type!==lastWeather) {
+        lastWeather=weather.type;
+        weatherEl.textContent=lastWeather+' · T';
+      }
+      const progress=player.attackCooldown ? 1-player.attackCooldown/cooldown : null;
+      if (progress!==lastCooldown) {
+        if (lastCooldown===undefined || (lastCooldown===null)!==(progress===null)) cooldownEl.hidden=progress===null;
+        cooldownEl.value=progress??1;
+        lastCooldown=progress;
+      }
+      const hideHit=!player.swingTimer;
+      if (hideHit!==lastHit) hitEl.hidden=lastHit=hideHit;
+      const air=Math.round(player.air*10)/10, count=eyeLiquid===WATER?Math.ceil(player.air):0;
+      if (air!==lastAir) bubbles.setAttribute('aria-valuenow',String(lastAir=air));
+      if (count!==lastBubbles) bubbles.textContent='◉'.repeat(lastBubbles=count);
+      if (player.flash!==lastFlash) flash.style.opacity=lastFlash=player.flash;
     }
     function setRenderer(next) {
       renderer=next;

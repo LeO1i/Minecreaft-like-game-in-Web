@@ -81,30 +81,37 @@ test('Nether spans two bedrock shells, lava seas, beaches, glowstone and repeati
   }
 });
 
-test('End islands have a clear gap, eight capped towers, exit fountain, safe platform and outer city',()=>{
+test('End islands have a clear gap, ten capped towers, exit fountain, safe platform and outer city',()=>{
   const w=new V.World('islands','end');
-  assert.deepEqual(w.spawn(),[0,65,34]);
-  assert.equal(w.getBlock(0,64,34),V.OBSIDIAN);
-  assert.equal(w.biomeAt(88,0),'the_end');
+  assert.deepEqual([V.END_ISLAND_RADIUS,V.END_SPAWN_Z,V.END_CITY_X],[64,50,130]);
+  assert.deepEqual(w.spawn(),[0,65,V.END_SPAWN_Z]);
+  assert.deepEqual(w.portalArrival(0,0),w.spawn());
+  for(let x=-2;x<=2;x++) for(let z=-2;z<=2;z++) assert.equal(w.getBlock(x,64,V.END_SPAWN_Z+z),V.OBSIDIAN);
+  assert.equal(w.biomeAt(V.END_CITY_X,0),'the_end');
+  assert.deepEqual(V.END_TOWERS,Array.from({length:10},(_,i)=>[Math.round(36*Math.cos(i*Math.PI/5)),Math.round(36*Math.sin(i*Math.PI/5))]));
   let count=0;
-  for (let cx=-2;cx<=1;cx++) for (let cz=-2;cz<=1;cz++) {
+  for (let cx=-3;cx<=2;cx++) for (let cz=-3;cz<=2;cz++) {
     const {data}=w.load(cx,cz);
     for (let i=data.indexOf(V.END_CRYSTAL);i>=0;i=data.indexOf(V.END_CRYSTAL,i+1)) {
       count++;
       assert.equal(data[i-256],V.BEDROCK);
       assert.equal(data[i-512],V.OBSIDIAN);
-      const r=Math.hypot(cx*16+i%16,cz*16+Math.floor(i/16)%16);
-      assert(Math.abs(r-24)<1);
+      const x=cx*16+i%16,z=cz*16+Math.floor(i/16)%16;
+      assert(V.END_TOWERS.some(([tx,tz])=>tx===x && tz===z));
+      assert(V.indexY(i)>=77 && V.indexY(i)<=93);
     }
   }
-  assert.equal(count,8);
+  assert.equal(count,10);
   for (let y=62;y<=65;y++) assert.equal(w.getBlock(0,y,0),V.BEDROCK);
   assert.equal(w.getBlock(3,62,0),V.BEDROCK);
   assert.equal(w.getBlock(7,58,0),V.END_STONE);
-  assert(w.generateChunkData(3,0).every(id=>id===V.AIR));
-  const city=w.load(5,0);
+  w.load(4,0);
+  assert.equal(w.getBlock(V.END_ISLAND_RADIUS,60,0),V.END_STONE);
+  assert.equal(w.getBlock(68,60,0),V.AIR);
+  assert(w.generateChunkData(5,0).every(id=>id===V.AIR));
+  const city=w.load(V.chunkCoord(V.END_CITY_X),0);
   assert(city.data.includes(V.GLOWSTONE));
-  for (const y of [62,68,74,80]) assert.equal(w.getBlock(88,y,0),V.PURPUR_BLOCK);
+  for (const y of [62,68,74,80,86,92]) assert.equal(w.getBlock(V.END_CITY_X,y,0),V.PURPUR_BLOCK);
 });
 
 for (const dimension of ['nether','end']) test(`${dimension} streamer sends dimension and worker matches synchronous terrain and edits`,()=>{
@@ -195,9 +202,9 @@ test('portal timer, scaled return frame, cooldown, reuse and End bed return',()=
   back.setBlock(5,150,4,V.END_PORTAL);
   const end=state.switchDimension(back,p,p.tickPortal(back,.6));
   assert.equal(end.dimension,'end');
-  assert.deepEqual(p.position,[0,65,34]);
+  assert.deepEqual(p.position,[0,65,V.END_SPAWN_Z]);
   p.tickPortal(end,4);
-  end.setBlock(0,65,34,V.END_PORTAL);
+  end.setBlock(0,65,V.END_SPAWN_Z,V.END_PORTAL);
   state.switchDimension(end,p,p.tickPortal(end,.6));
   assert.deepEqual(p.position,p.bedSpawn);
 });
