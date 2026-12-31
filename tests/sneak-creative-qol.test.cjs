@@ -194,7 +194,12 @@ test('Creative Catalog lists all items, filters, grants, trashes and yields to s
   key('KeyE',0,{target:search});assert(!get('picker').hidden);
   slot('creative-items',0,false);slot('belt',0,false);assert.deepEqual(state.inventory[0],stack(I.DIAMOND,64));
   slot('creative-items',0);assert.deepEqual(state.inventory[1],stack(I.DIAMOND,64));
-  slot('belt',0,false);get('creative-trash').onclick();assert(get('drag-cursor').hidden);
+  assert.equal(get('creative-trash').disabled,true);
+  slot('belt',0,false);
+  assert.equal(get('creative-trash').disabled,false);
+  get('creative-trash').onclick();assert(get('drag-cursor').hidden);
+  assert.equal(get('creative-trash').disabled,true);
+  assert.equal(get('craft-note').textContent,'Cleared carried stack');
   for (const station of [I.CHEST,I.CRAFTING_TABLE,I.FURNACE]) {
     hud.closePicker();hud.openPicker(station,'2,180,2');assert(get('creative-catalog').hidden);
   }

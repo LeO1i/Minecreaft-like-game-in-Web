@@ -4,7 +4,13 @@
     const game=window.VoxelCraft;
     const {PHASES,clamp,AIR,blocks,overlapsBlock,ITEMS:I,getItemDef,consumeFromSlots}=game;
     const {openPicker,closePicker,positionCursor,select,changed}=hud;
-    let state,world,animals,player,weather,drops,handState;
+    let state,world,animals,player,weather,drops,handState,particles;
+    function breakEffect(x,y,z,id) {
+      audio.playBlockBreak(id);
+      const color=id===game.GRASS || id===game.LEAVES ? '#679342' : id===game.DIRT || id===game.WOOD ? '#795335' :
+        id===game.SAND ? '#d4bb81' : id===game.GLASS ? '#ade3f9' : blocks[id]?.emissive ? '#ffb83e' : '#7b8282';
+      particles?.emitBlockBreak(x,y,z,color);
+    }
     let holding=false,mineKey='',progress=0,cooldown=1,miningTarget=null,pausedAt=0,silentLock=false;
     let bowDrawing=false,bowDraw=0;
     const BOW_DRAW_TIME=.75;
@@ -98,6 +104,11 @@
         minePhase:h.minePhase,bowDraw:h.bowDraw??0,equipProgress:1-h.equipTimer/equipDuration};
     }
     const locked = () => document.pointerLockElement === canvas;
+    const gameRoot=byId('game'), lockPrompt=byId('lock-prompt');
+    function syncLock() {
+      gameRoot.dataset.locked=String(locked());
+      lockPrompt.hidden=!(state.phase===PHASES.PLAYING && !locked() && picker.hidden && overlay.hidden);
+    }
     function lockError() {
       showStatus('Mouse capture was unavailable. Click to try again.');
     }
@@ -110,6 +121,7 @@
       audio.unlock();
       audio.resume();
       state.setPhase(PHASES.PLAYING);
+      syncLock();
     }
 
     function pauseGameplay() {
@@ -121,6 +133,7 @@
       overlay.hidden=false;
       crosshair.hidden=true;
       state.setPhase(PHASES.PAUSED);
+      syncLock();
       saveNow?.(false);
       play.focus?.();
     }
@@ -155,6 +168,7 @@
     });
 
     document.addEventListener('pointerlockchange', () => {
+      syncLock();
       silentLock=false;
       clearKeys();
       audio.pause();
@@ -204,7 +218,19 @@
       player.pitch = clamp(player.pitch - clamp(event.movementY, -200, 200) * 0.0024, -1.55, 1.55);
     });
 
+    function trapTab(event) {
+      const dialog=[picker,byId('death'),overlay].find(el=>!el.hidden);
+      if (!dialog) return;
+      const controls=Array.from(dialog.querySelectorAll('button:enabled,input:enabled,select:enabled,summary'))
+        .filter(el=>el.getClientRects().length);
+      const first=controls[0], last=controls.at(-1);
+      if (!controls.includes(document.activeElement) || document.activeElement===(event.shiftKey?first:last)) {
+        event.preventDefault();
+        (event.shiftKey?last:first)?.focus();
+      }
+    }
     document.addEventListener('keydown', event => {
+      if (event.key==='Tab' || event.code==='Tab') return trapTab(event);
       if (event.code==='F5' && state.phase===PHASES.PLAYING) event.preventDefault();
       if (!picker.hidden) {
         if (event.code==='Escape') {
@@ -236,6 +262,7 @@
         return;
       }
       if (!locked()) {
+        if (event.code==='Space' && event.target?.tagName==='BUTTON') return;
         if (gameKeys.has(event.code)) {
           event.preventDefault();
           keys.add(event.code);
@@ -333,7 +360,7 @@
       if (progress<1) return;
       resetProgress();
       if (!world.setBlock(x,y,z,AIR)) return;
-      audio.playBlockBreak(blockId);
+      breakEffect(x,y,z,blockId);
       const stack=game.getBlockDrop(blockId,held());
       if (stack) drops.spawn(stack.id,stack.count,x+.5,y+.5,z+.5);
       blockRemoved(x,y,z,blockId);
@@ -343,7 +370,7 @@
       markUrgentEdit(x,z);
       if (blockId===game.END_CRYSTAL) {
         animals.blast({x:x+.5,y:y+.5,z:z+.5},2.2,12,'Blown up by an End Crystal',player,loot,
-          {onBlockChanged:blockRemoved,onExplosion:()=>audio.playExplosion?.()});
+          {onBlockChanged:blockRemoved,onExplosion:()=>{audio.playExplosion?.(); particles?.emitExplosion(x+.5,y+.5,z+.5,2.2);}});
       }
       if (blockId===I.CHEST) {
         const key=`${x},${y},${z}`;
@@ -468,7 +495,7 @@
         } else if (creative()) {
           swing('attack',.22);
           if (target && target.blockId!==AIR && removeCreative(target)) {
-            audio.playBlockBreak(target.blockId);
+            breakEffect(target.x,target.y,target.z,target.blockId);
             blockRemoved(target.x,target.y,target.z,target.blockId);
             scheduleSave();
           }
@@ -553,11 +580,11 @@
     });
 
     function bind(session) {
-      ({state,world,animals,player,weather,drops,handState}=session);
+      ({state,world,animals,player,weather,drops,handState,particles}=session);
       clearKeys();
       stopMining();
     }
-    return {bind,keys,locked,requestLock,stopMining,resetProgress,mine,loot,blockRemoved,updateHand,currentHandState,showNote,
+    return {bind,keys,locked,syncLock,requestLock,stopMining,resetProgress,mine,loot,blockRemoved,updateHand,currentHandState,showNote,
       get holding(){return holding;},get cooldown(){return cooldown;},get miningTarget(){return miningTarget;}};
   }
   window.VoxelCraft.createInputController=createInputController;

@@ -98,7 +98,8 @@ test('water and exposed rain teleport to supported dry space without provoking',
 for (const [type,kind,speed,cause] of [['blaze','fireball',18,'Burned by a blaze'],
   ['ghast','ghast_fireball',15,'Fireballed by a ghast'],['ender_dragon','dragon_fireball',20,'Roasted by the Ender Dragon']]) {
   test(`${type} flies, fires a straight ${kind} and deals full impact damage`,()=>{
-    const {animals,player}=arena(),e=animals.spawn(type,8.5,1,.5);
+    const {animals,player}=arena(type==='ender_dragon'?'end':'nether'),e=animals.spawn(type,8.5,1,.5);
+    if (type==='ender_dragon') Object.assign(e,{phaseTimer:0,nextAttack:'breath'});
     let shots=0,blasts=0;
     const events={onFireball:()=>shots++,onExplosion:()=>blasts++};
     animals.update(player.position,.05,player,null,night,events);
@@ -121,36 +122,72 @@ test('ghast blast breaks nearby terrain but spares bedrock, obsidian and distant
   assert.deepEqual([0,1,-1,2].map(z=>world.getBlock(4,2,z)),[V.AIR,V.BEDROCK,V.OBSIDIAN,V.STONE]);
 });
 
-test('one dragon orbits and swoops beyond despawn range; only surviving crystals heal it',()=>{
+test('survival dragon alternates dives and breath with orbit breaks; creative disables attacks',()=>{
+  const {animals,player}=arena('end'),e=animals.spawn('ender_dragon',0,78,0);
+  const phases=[],shots=[];
+  let breaths=0;
+  const events={onDragonAttack(phase,mob){assert.equal(mob,e);phases.push(phase);},
+    onDragonBreath(mouth,dir,mob){
+      assert.equal(mob,e); breaths++;
+      assert.deepEqual(mouth,[e.x+Math.sin(e.yaw)*5,e.y+2.3,e.z-Math.cos(e.yaw)*5]);
+      assert.ok(Math.abs(Math.hypot(...dir)-1)<1e-8);
+    },onFireball(){shots.push(breaths);}};
+  const tick=n=>{for(let i=0;i<n;i++) animals.update(player.position,.05,player,null,day,events);};
+  player.position=[0,62,0];tick(109);
+  assert.equal(e.attackPhase,'orbit');assert.ok(Math.abs(Math.hypot(e.x,e.z)-30)<2);
+  assert.ok(Math.abs(e.y-82)<1);tick(1);
+  assert.equal(e.attackPhase,'dive');assert.equal(e.jawOpen,.7);assert.ok(e.pitch<0);
+  tick(60);assert.equal(e.attackPhase,'orbit');
+  assert.equal(player.hp,12);assert.ok(Math.hypot(player.vx,player.vz)>10 && player.verticalSpeed>0);
+  tick(110);assert.equal(e.attackPhase,'breath');assert.equal(e.jawOpen,1);
+  tick(64);assert.equal(e.attackPhase,'orbit');assert.equal(breaths,64);
+  assert.deepEqual(shots,[1,17,33,49]);assert.deepEqual(phases,['dive','breath']);
+  player.gameMode='creative';tick(120);assert.equal(e.attackPhase,'orbit');assert.equal(phases.length,2);
+});
+
+test('one dragon persists beyond despawn range and heals twice per second from the closest surviving crystal',()=>{
   const world=new V.World('ring','end'),player=new V.Player([90,70,0]);
   const animals=new V.EntityManager(world,[],new V.GameState({dimension:'end'}));
   const [dragon]=animals.entities;
   assert.deepEqual([dragon.x,dragon.y,dragon.z],[0,78,0]);
   assert.equal(animals.spawn('ender_dragon',1,1,1),undefined);
-  animals.timer=100;dragon.hp=198;
+  animals.timer=100;dragon.hp=196;
+  const healing=[];
+  animals.events={onDragonHeal(e,c,was){assert.equal(e,dragon);assert.equal(e.healingCrystal,c);healing.push(was);}};
+  const nearest=animals.nearestCrystal({x:36,y:80,z:0});
+  assert.equal(nearest[0],36.5);assert.equal(nearest[2],.5);
   const tick=n=>{for(let i=0;i<n;i++) animals.update(player.position,.05,player);};
-  tick(20);assert.equal(dragon.hp,199);tick(60);assert.equal(dragon.hp,200);assert.ok(dragon.y<74);
-  tick(140);assert.equal(animals.entities.length,1);assert.ok(Math.abs(Math.hypot(dragon.x,dragon.z)-20)<2);
-  assert.ok(dragon.y>74);
+  tick(20);assert.equal(dragon.hp,198);assert.ok(dragon.healingCrystal);
+  assert.deepEqual(healing,[false,...Array(19).fill(true)]);
+  tick(20);assert.equal(dragon.hp,200);assert.equal(dragon.healingCrystal,null);
+  assert.equal(animals.entities.length,1);dragon.hp=190;tick(1);
   let crystals=0;
-  for (let i=0;i<8;i++) {
-    const x=Math.round(24*Math.cos(i*Math.PI/4)),z=Math.round(24*Math.sin(i*Math.PI/4));
+  for (const [x,z] of V.END_TOWERS) {
     world.load(V.chunkCoord(x),V.chunkCoord(z));
-    for(let y=75;y<=87;y++) if(world.getBlock(x,y,z)===V.END_CRYSTAL) {world.setBlock(x,y,z,V.AIR);crystals++;}
+    for(let y=77;y<=93;y++) if(world.getBlock(x,y,z)===V.END_CRYSTAL) {world.setBlock(x,y,z,V.AIR);crystals++;}
   }
-  assert.equal(crystals,8);dragon.hp=190;tick(20);assert.equal(dragon.hp,190);
+  assert.equal(crystals,10);tick(20);assert.equal(dragon.hp,190);assert.equal(dragon.healingCrystal,null);
   world.chunks.clear();tick(20);assert.equal(dragon.hp,190);
+  assert.equal(animals.hasCrystal(),false);assert.equal(healing.length,41);
 });
 
-test('dragon victory activates eight exit cells and the egg, saves and suppresses respawn',()=>{
+test('dragon victory fills all 20 bowl cells up to the rim, places the egg, saves and suppresses respawn',()=>{
   const world=new V.World('victory','end'),state=new V.GameState({seed:'victory',dimension:'end'});
   const edits=[],events={onUrgentEdit:(x,z)=>edits.push([x,z]),onDragonDefeated:()=>edits.push('won')};
   const animals=new V.EntityManager(world,[],state,events);
   assert.ok(animals.attack([0,79,5],[0,0,-1],6,{damage:200}));
-  assert.ok(state.dragonDefeated);assert.equal(edits.length,10);assert.equal(edits.at(-1),'won');
-  for(let x=-1;x<=1;x++) for(let z=-1;z<=1;z++) assert.equal(world.getBlock(x,62,z),x||z?V.END_PORTAL:V.BEDROCK);
+  assert.ok(state.dragonDefeated);assert.equal(edits.length,22);assert.equal(edits.at(-1),'won');
+  let cells=0;
+  for(let x=-3;x<=3;x++) for(let z=-3;z<=3;z++) {
+    const r=Math.hypot(x,z);
+    if (r>3.5) continue;
+    const interior=r>0 && r<=2.5;
+    assert.equal(world.getBlock(x,62,z),interior?V.END_PORTAL:V.BEDROCK);
+    if (interior) {cells++;assert.ok(edits.some(([a,b])=>a===x && b===z));}
+  }
+  assert.equal(cells,20);
   assert.equal(world.getBlock(0,66,0),V.DRAGON_EGG);
-  const snapshot=state.snapshot(world,new V.Player([0,65,34]),animals);
+  const snapshot=state.snapshot(world,new V.Player([0,65,V.END_SPAWN_Z]),animals);
   const {snapshot:saved}=V.parseWorldImport(V.serializeWorldExport(snapshot));
   assert.equal(saved.dragonDefeated,true);
   const data=new Map(),store=new V.GameStorage({getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)});
@@ -195,7 +232,12 @@ test('HUD shows the live dragon health and hides on death',()=>{
   const refresh=()=>hud.updateHud({camera:{mode:'first'},weather:{type:'clear',getTimeLabel:()=>''},cooldown:1,dt:.05});
   refresh();assert.ok(get('boss-bar').hidden);
   const e=animals.spawn('ender_dragon',0,78,0);e.hp=101;
+  const label=get('boss-bar').firstChild={nodeType:3};
   refresh();assert.equal(get('boss-bar').hidden,false);assert.equal(get('boss-health').value,101);
+  assert.equal(label.nodeValue,'Ender Dragon');
+  e.attackPhase='dive';refresh();assert.equal(label.nodeValue,'Ender Dragon · Dive Attack!');
+  e.attackPhase='breath';refresh();assert.equal(label.nodeValue,'Ender Dragon · Dragon Breath!');
+  e.healingCrystal=[1,80,1];refresh();assert.equal(label.nodeValue,'Ender Dragon · Healing!');
   e.hp=0;refresh();assert.ok(get('boss-bar').hidden);
 });
 
@@ -205,6 +247,26 @@ test('audio cues safely skip missing contexts and muted playback',()=>{
     audio.setMuted(muted);
     audio.playPortal();audio.playFireball();audio.playTeleport();audio.playDragon();
   }
+});
+
+test('healing beam pulses between crystal and dragon with two crossed emissive strips',()=>{
+  V.CreatureModels.setModels(require('../assets/models/creatures.json'));
+  const e={species:'ender_dragon',x:4,y:80,z:8,yaw:0,healingCrystal:[7,90,6]};
+  let vertices;
+  const renderer={particleOptions:{colorToTile:hex=>hex==='#a34cff'?1:2},drawDynamic:v=>{vertices=v;}};
+  const draw=time=>V.Renderer.prototype.drawAnimals.call(renderer,[e],time);
+  draw(0);
+  for(const i of [0,48]) {
+    for(let j=0;j<3;j++) {
+      assert.equal((vertices[i+j]+vertices[i+j+6])/2,e.healingCrystal[j]);
+      assert.equal((vertices[i+j+12]+vertices[i+j+18])/2,[4,81.8,8][j]);
+    }
+    for(let j=5;j<48;j+=6) assert.equal(vertices[i+j],-1.12);
+  }
+  assert.notEqual(vertices[3],vertices[51]);
+  const first=vertices[0],size=vertices.length;
+  draw(Math.PI/24);assert.notEqual(vertices[0],first);
+  e.healingCrystal=null;draw(0);assert.equal(vertices.length,size-96);
 });
 
 test('renderer uses all exported quads, batches palette updates and falls back without models',()=>{

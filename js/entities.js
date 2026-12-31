@@ -103,6 +103,8 @@
       const animal={id:this.nextId,species:type,x,y,z,hp:species[type].hp,yaw:Math.random()*Math.PI*2,
         vx:0,vy:0,vz:0,attackCooldown:0,fall:0,flash:0,flee:0,walk:0,moving:false,decision:Math.random()*2,
         burn:0,fireTimer:0,fireTick:0,fuse:0,...saved};
+      if (species[type].boss) Object.assign(animal,{attackPhase:'orbit',phaseTimer:5.5,nextAttack:'dive',
+        jawOpen:0,pitch:0,breathTick:0,healingCrystal:null});
       this.nextId=Math.max(this.nextId,animal.id+1);
       this.entities.push(animal);
       return animal;
@@ -280,51 +282,113 @@
       }
     }
 
-    hasCrystal() {
-      // Match endColumn's eight pillar centers and possible cap heights.
-      for (let i=0;i<8;i++) {
-        const x=Math.round(24*Math.cos(i*Math.PI/4)),z=Math.round(24*Math.sin(i*Math.PI/4));
+    nearestCrystal(e) {
+      let nearest=null,best=Infinity;
+      for (const [x,z] of game.END_TOWERS) {
         const cx=game.chunkCoord(x),cz=game.chunkCoord(z);
         const loaded=this.world.chunkAt(cx,cz);
-        // Unedited, unloaded pillars always have a crystal. For edited chunks
-        // inspect generated data without attaching them to the streamer's world.
-        if (!loaded && this.world.edits && !this.world.edits.has(`${cx},${cz}`)) return true;
-        const data=!loaded && this.world.generateChunkData?.(cx,cz);
-        for (let y=75;y<=87;y++) {
-          const id=data?data[game.worldIndex(game.localCoord(x),y,game.localCoord(z))]:this.world.getBlock(x,y,z);
-          if (id===game.END_CRYSTAL) return true;
+        const edits=this.world.edits?.get(`${cx},${cz}`);
+        // For unloaded terrain only the generated cap and subsequent edits matter.
+        const natural=!loaded && this.world.dimension==='end' && this.world.seed!=null ?
+          game.endTowerCap(x,z,this.world.seed)+1 : -1;
+        for (let y=77;y<=93;y++) {
+          const edit=edits?.get(game.worldIndex(game.localCoord(x),y,game.localCoord(z)));
+          const intact=edit ? edit[0]===game.END_CRYSTAL :
+            loaded ? this.world.getBlock(x,y,z)===game.END_CRYSTAL : y===natural;
+          if (!intact) continue;
+          const d=(x+.5-e.x)**2+(y+.5-e.y)**2+(z+.5-e.z)**2;
+          if (d<best) { best=d; nearest=[x+.5,y+.5,z+.5]; }
         }
       }
-      return false;
+      return nearest;
     }
 
-    fly(e,dt,position,blocked) {
+    hasCrystal() { return !!this.nearestCrystal({x:0,y:78,z:0}); }
+
+    healDragon(e,dt,opts) {
+      const max=species[e.species].hp,wasHealing=!!e.healingCrystal;
+      const crystal=e.hp<max ? this.nearestCrystal(e) : null;
+      e.healingCrystal=crystal;
+      if (!crystal) { this.healTimer=0; return; }
+      this.healTimer+=dt*2;
+      const points=Math.floor(this.healTimer+1e-9);
+      this.healTimer-=points;
+      e.hp=Math.min(max,e.hp+points);
+      opts.onDragonHeal?.(e,crystal,wasHealing);
+      if (e.hp===max) { e.healingCrystal=null; this.healTimer=0; }
+    }
+
+    dragonBreath(e,position,dt,opts) {
       const spec=species[e.species];
+      const mouth=[e.x+Math.sin(e.yaw)*5,e.y+2.3,e.z-Math.cos(e.yaw)*5];
+      const dx=position[0]-mouth[0],dy=position[1]+1-mouth[1],dz=position[2]-mouth[2];
+      const length=Math.hypot(dx,dy,dz)||1,dir=[dx/length,dy/length,dz/length];
+      opts.onDragonBreath?.(mouth,dir,e);
+      e.breathTick-=dt;
+      if (e.breathTick<=1e-9) {
+        this.fireArrow({x:mouth[0],y:mouth[1],z:mouth[2],vx:dir[0]*spec.arrowSpeed,
+          vy:dir[1]*spec.arrowSpeed,vz:dir[2]*spec.arrowSpeed,owner:e.species,damage:spec.attackDamage,kind:spec.projectile});
+        opts.onFireball?.();
+        e.breathTick+=.8;
+      }
+    }
+
+    fly(e,dt,position,blocked,player=null,opts=this.events) {
+      const spec=species[e.species];
+      let speed=spec.speed;
       let altitude=position[1]+(e.species==='ghast'?7:2.5);
       let dx=e.moving?Math.sin(e.yaw):0,dz=e.moving?-Math.cos(e.yaw):0;
       if (spec.boss) {
-        e.flightTime=(e.flightTime??0)+dt;
-        const angle=Math.atan2(e.z,e.x),r=Math.hypot(e.x,e.z);
-        const swoop=Math.max(0,Math.sin(e.flightTime*.5))**4;
-        const radial=(20-12*swoop-r)/5;
-        dx=radial*Math.cos(angle)-Math.sin(angle);
-        dz=radial*Math.sin(angle)+Math.cos(angle);
-        altitude=76-10*swoop;
-        this.healTimer+=dt;
-        if (this.healTimer>=1-1e-9) {
-          const ticks=Math.floor(this.healTimer+1e-9);
-          this.healTimer-=ticks;
-          if (e.hp<spec.hp && this.hasCrystal()) e.hp=Math.min(spec.hp,e.hp+ticks);
+        const active=player && player.gameMode!=='creative' && this.world.dimension==='end';
+        e.attackCooldown=Math.max(0,e.attackCooldown-dt);
+        if (!active) { e.attackPhase='orbit'; e.phaseTimer=5.5; }
+        else if ((e.phaseTimer-=dt)<=1e-9) {
+          if (e.attackPhase==='orbit') {
+            e.attackPhase=e.nextAttack;
+            const dive=e.attackPhase==='dive';
+            e.nextAttack=dive?'breath':'dive';
+            e.phaseTimer+=dive?3:3.2;
+            e.breathTick=dt;
+            opts.onDragonAttack?.(e.attackPhase,e);
+          } else { e.attackPhase='orbit'; e.phaseTimer+=5.5; }
+        }
+        const breath=e.attackPhase==='breath';
+        if (e.attackPhase==='dive') {
+          dx=position[0]-e.x; dz=position[2]-e.z;
+          altitude=position[1]+1.8;
+          speed*=1.45;
+          e.jawOpen=.7;
+        } else {
+          const x=e.x-(breath?position[0]:0),z=e.z-(breath?position[2]:0);
+          const angle=Math.atan2(z,x),radial=((breath?16:30)-Math.hypot(x,z))/5;
+          dx=radial*Math.cos(angle)-Math.sin(angle);
+          dz=radial*Math.sin(angle)+Math.cos(angle);
+          altitude=breath?position[1]+10:82;
+          e.jawOpen=breath?1:e.jawOpen*Math.exp(-6*dt);
         }
       }
-      const scale=spec.speed/Math.max(1,Math.hypot(dx,dz)),blend=1-Math.exp(-4*dt);
+      const scale=speed/Math.max(1,Math.hypot(dx,dz)),blend=1-Math.exp(-4*dt);
       e.vx+=(dx*scale-e.vx)*blend;
       e.vz+=(dz*scale-e.vz)*blend;
-      e.vy+=(Math.max(-spec.speed,Math.min(spec.speed,altitude-e.y))-e.vy)*blend;
+      e.vy+=(Math.max(-speed,Math.min(speed,altitude-e.y))-e.vy)*blend;
       const x=e.x+e.vx*dt,z=e.z+e.vz*dt,y=e.y+e.vy*dt;
       if (spec.boss || !blocked(x,e.y,z)) { e.x=x; e.z=z; }
       if (spec.boss || !blocked(e.x,y,e.z)) e.y=y;
-      if (spec.boss) { e.yaw=Math.atan2(e.vx,-e.vz); e.moving=true; }
+      if (spec.boss) {
+        const ax=position[0]-x,az=position[2]-z;
+        e.moving=true;
+        e.yaw=e.attackPhase==='breath'?Math.atan2(ax,-az):Math.atan2(e.vx,-e.vz);
+        if (e.attackPhase==='dive') {
+          e.pitch=Math.max(-.6,Math.min(.6,Math.atan2(e.vy,Math.hypot(e.vx,e.vz))));
+          if (!e.attackCooldown && Math.hypot(ax,y-position[1],az)<4) {
+            player.hurt(8,'Mauled by the Ender Dragon');
+            player.applyKnockback(...game.Combat.knockback(ax,az,12));
+            e.attackCooldown=1.5;
+          }
+        } else e.pitch*=1-blend;
+        if (e.attackPhase==='breath') this.dragonBreath(e,position,dt,opts);
+        this.healDragon(e,dt,opts);
+      }
       e.walk+=dt*4;
     }
 
@@ -362,8 +426,8 @@
       for (const e of this.entities) {
         if (e.y<(game.MIN_Y??-64)-16) { e.hp=0; continue; }
         if (e.hp<=0 || (!species[e.species].boss && !this.world.chunkAt(game.chunkCoord(e.x),game.chunkCoord(e.z)))) continue;
-        if (player && species[e.species].hostile) this.hostileAction(e,position,dt,player,onDrop,opts);
-        if (e.hp>0) this.step(e,dt,weather,position,opts);
+        if (player && species[e.species].hostile && !species[e.species].boss) this.hostileAction(e,position,dt,player,onDrop,opts);
+        if (e.hp>0) this.step(e,dt,weather,position,opts,player);
       }
       // A blast may have killed a mob that already took its turn.
       this.entities=this.entities.filter(e=>{
@@ -372,7 +436,7 @@
       });
     }
 
-    step(e,dt,weather=null,position=[e.x,e.y,e.z],opts=this.events) {
+    step(e,dt,weather=null,position=[e.x,e.y,e.z],opts=this.events,player=null) {
       if (e.y<(game.MIN_Y??-64)-16) { e.hp=0; return; }
       const world=this.world;
       e.flash=Math.max(0,e.flash-dt);
@@ -392,7 +456,7 @@
         }
         return false;
       };
-      if (species[e.species].flying) return this.fly(e,dt,position,blocked);
+      if (species[e.species].flying) return this.fly(e,dt,position,blocked,player,opts);
       const fluid=game.liquidAt(world,[e.x,e.y+.05,e.z]);
       if (species[e.species].teleports) {
         e.teleportDelay=Math.max(0,(e.teleportDelay??0)-dt);
@@ -452,7 +516,8 @@
     loot(e,onDrop,opts) {
       if (species[e.species].boss && this.world.dimension==='end' && !this.state.dragonDefeated) {
         this.state.dragonDefeated=true;
-        for (let x=-1;x<=1;x++) for (let z=-1;z<=1;z++) {
+        for (let x=-2;x<=2;x++) for (let z=-2;z<=2;z++) {
+          if (x*x+z*z>6) continue;
           const center=!x && !z;
           this.world.setBlock(x,center?66:62,z,center?game.DRAGON_EGG:game.END_PORTAL);
           opts.onUrgentEdit?.(x,z);

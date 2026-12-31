@@ -21,10 +21,13 @@
   const AUTO_SAVE_INTERVAL_S = 10;
   let renderer;
 
+  const touchOnly=window.matchMedia?.('(any-pointer: coarse) and (not (any-pointer: fine))').matches;
+  const deviceNotice=!canvas.requestPointerLock || touchOnly ? 'Desktop keyboard and mouse are required to play VoxelCraft.' : '';
   function showStatus(message) {
-    status.textContent = message;
-    status.hidden = !message;
+    status.textContent = [deviceNotice,message].filter(Boolean).join(' ');
+    status.hidden = !status.textContent;
   }
+  if (deviceNotice) showStatus('');
 
   try {
     renderer = new Renderer(canvas);
@@ -36,6 +39,29 @@
 
   const streamer=new game.ChunkStreamer({game,onMeshReady:(chunk,mesh)=>renderer.uploadMesh(chunk,mesh)});
   const audio=new game.AudioEngine({window});
+  const particles=game.ParticleSystem && new game.ParticleSystem();
+  let trailTimer=0,ambientTimer=0;
+  function updateParticles(dt) {
+    if (!particles) return;
+    particles.update(dt);
+    trailTimer-=dt;
+    if (trailTimer<=0) {
+      trailTimer=.05;
+      for (const a of animals.arrows) particles.emitArrowTrail(a.x,a.y,a.z,a.kind);
+    }
+    ambientTimer-=dt;
+    if (ambientTimer>0) return;
+    ambientTimer=.22;
+    const [px,py,pz]=player.position.map(Math.floor);
+    let budget=24;
+    for (let x=px-5;x<=px+5;x++) for (let z=pz-5;z<=pz+5;z++) for (let y=py-3;y<=py+4;y++) {
+      const id=world.getBlock(x,y,z);
+      if (id===game.TORCH) particles.emitTorch(x,y,z);
+      else if (game.blocks[id]?.portal) particles.emitPortal(x,y,z,1);
+      else continue;
+      if (!--budget) return;
+    }
+  }
   const legacy=new GameStorage();
   let storage=legacy;
   try { storage=await game.SqliteStorage.open(legacy); } catch { /* restricted origin */ }
@@ -49,7 +75,11 @@
     load(seed){seedInput.value=seed; return switchSeed();},
     exportWorld:(seed,active)=>download(active ? state.snapshot(world,player,animals,weather,drops) : storage.load(seed)),
     remove:deleteWorld});
-  function renderStateUI() { render(state,world,transitioning); }
+  function renderStateUI() {
+    render(state,world,transitioning);
+    if (deviceNotice) play.disabled=true;
+    input.syncLock();
+  }
   const hud=game.createHudController({window,document,audio,scheduleSave,stopMining:()=>input.stopMining(),
     onClose(){invalidateWorlds(); overlay.hidden=false; input.requestLock(true);}});
   const markUrgentEdit=(x,z)=>streamer.markUrgentEdit(world,x,z);
@@ -58,13 +88,33 @@
   const {select,changed,releasePicker,returnContents}=hud;
   const {stopMining,locked,updateHand,currentHandState,keys,mine,loot}=input;
   const combatEvents={onBlockChanged:input.blockRemoved,onFuse:()=>audio.playFuse?.(),
-    onUrgentEdit:markUrgentEdit,onTeleport:()=>audio.playTeleport?.(),onFireball:()=>audio.playFireball?.(),
+    onUrgentEdit:markUrgentEdit,onTeleport:e=>{audio.playTeleport?.(); particles?.emitTeleport(e.x,e.y,e.z);},onFireball:()=>audio.playFireball?.(),
+    onDragonAttack(phase){
+      audio.playDragon?.();
+      input.showNote(phase==='dive'?'Ender Dragon dives!':'Ender Dragon unleashes Dragon Breath!');
+    },
+    onDragonBreath(mouth,dir){ particles?.emitDragonBreath(...mouth,...dir); },
+    onDragonHeal(e,crystal,wasHealing){
+      particles?.emitDragonHeal(...crystal,e.x,e.y+1.8,e.z);
+      if (!wasHealing) input.showNote('Ender Dragon is healing from an End Crystal!');
+    },
     onDragonDefeated(){
       audio.playDragon?.();
       input.showNote('Ender Dragon defeated! The exit portal is open.');
       scheduleSave();
     },
-    onExplosion:()=>{audio.playExplosion?.(); scheduleSave();},onBow:()=>audio.playBow?.(),onHit:()=>audio.playHit()};
+    onExplosion:({x,y,z},radius)=>{particles?.emitExplosion(x,y,z,radius); audio.playExplosion?.(); scheduleSave();},
+    onBow:()=>audio.playBow?.(),onHit:()=>audio.playHit()};
+  // EntityManager calls onExplosion without arguments. Bind the impact point
+  // per blast so nested crystal explosions cannot overwrite the outer event.
+  class SceneEntities extends game.EntityManager {
+    constructor(world,saved,state) { super(world,saved,state,combatEvents); }
+    blast(point,radius,power,cause,player,onDrop,events,excavate=true) {
+      const opts=events.onExplosion===combatEvents.onExplosion ?
+        {...events,onExplosion:()=>combatEvents.onExplosion(point,radius)} : events;
+      super.blast(point,radius,power,cause,player,onDrop,opts,excavate);
+    }
+  }
   const {ITEMS:I,createStack,addItemToSlots}=game;
   let world,player,animals,weather,drops;
   function initSurvival(saved) {
@@ -85,8 +135,16 @@
     bindSession();
   }
   function bindSession() {
+    // World invalidates only the gameplay light radius (7). A source or
+    // occluder can change the rendered flood in any adjoining chunk.
+    const scene=world, patch=scene.onChunkMutated;
+    scene.onChunkMutated=(cx,cz,i,id,level)=>{
+      patch?.(cx,cz,i,id,level);
+      if (id!==game.WATER) scene.dirtyNeighbors(cx,cz);
+    };
     const handState={action:'idle',actionTimer:0,actionDuration:0,minePhase:0,equipTimer:0,heldId:state.inventory[state.selected-1]?.id};
-    const session={state,world,player,animals,weather,drops,renderer,handState};
+    particles?.clear();
+    const session={state,world,player,animals,weather,drops,renderer,handState,particles};
     hud.bind(session);
     input.bind(session);
   }
@@ -95,7 +153,7 @@
     world=state.switchDimension(previous,player,destination,respawning);
     streamer.disposeLoadedChunks(previous,renderer);
     streamer.reset(world);
-    animals=new game.EntityManager(world,[],state,combatEvents);
+    animals=new SceneEntities(world,[],state);
     if (!respawning) audio.playPortal?.();
     drops=new game.DropManager(world);
     bindSession();
@@ -214,7 +272,7 @@
       savedAt: saved ? saved.savedAt : null,
       restored: Boolean(saved)
     });
-    animals=new game.EntityManager(world,saved?.entities,state,combatEvents);
+    animals=new SceneEntities(world,saved?.entities,state);
     if (saved) state.hotbar=saved.hotbar;
     initSurvival(saved);
     state.subscribe(renderStateUI);
@@ -284,14 +342,17 @@
     stopMining();
     state.setPhase(PHASES.DEAD);
     byId('cause').textContent=player.cause || 'You ran out of health';
+    byId('death-note').textContent=`Your inventory and armor are safe. You will respawn at ${player.bedSpawn?'your bed':'world spawn'}.`;
     overlay.hidden=crosshair.hidden=picker.hidden=true;
     death.hidden=false;
+    byId('respawn').focus?.();
     if (document.pointerLockElement===canvas) document.exitPointerLock();
     saveNow();
   }
   byId('respawn').onclick=()=>{
     if (state.dimension!=='overworld') travel('overworld',true);
     player.respawn(world);
+    if (player.bedMissing) input.showNote('Your bed was missing — respawned at world spawn');
     death.hidden=true;
     invalidateWorlds();
     overlay.hidden=false;
@@ -303,7 +364,7 @@
   if (hadSavedWorld) {
     showStatus('Restored saved world "' + state.seed + '".');
   } else if (!storageAvailable) {
-    showStatus('Local storage is unavailable; progress will not persist after reload.');
+    showStatus('This browser can’t save your world. Choose Export save before you leave or reload to keep your progress.');
   }
 
   canvas.addEventListener('webglcontextlost', event => {
@@ -369,7 +430,7 @@
     state.dimensionChests={};
     state.chests={};
     player = new Player(world.spawn());
-    animals=new game.EntityManager(world,[],state,combatEvents);
+    animals=new SceneEntities(world,[],state);
     state.hotbar=[...game.DEFAULT_HOTBAR];
     state.gameMode='survival';
     initSurvival();
@@ -438,7 +499,7 @@
     lastTime = now;
     if (!renderer.gl.isContextLost()) {
       updateHand(Math.min(dt,.05));
-      if (locked() && state.phase===PHASES.PLAYING) {
+      if (state.phase===PHASES.PLAYING && picker.hidden) {
         const step=Math.min(dt,.05);
         world.tickFluids(step);
         world.tickGravity(step, {
@@ -451,6 +512,7 @@
         if (weather.update(step).lightningTriggered) audio.playThunder();
         weather.advanceDay(step);
         animals.update(player.position,step,player,loot,weather,combatEvents);
+        updateParticles(dt);
         player.update(world, keys, dt);
         const destination=player.hp && player.tickPortal(world,step);
         if (destination) travel(destination);
@@ -460,7 +522,7 @@
           const [x,y,z]=player.position;
           audio.playFootstep(world.getBlock(Math.floor(x),Math.floor(y-.05),Math.floor(z)));
         }
-        if (input.holding && player.hp) mine(step);
+        if (locked() && input.holding && player.hp) mine(step);
         drops.update(player.position,step,d=>{
           const left=addItemToSlots(state.inventory,createStack(d.itemId,d.count,d.durability));
           if (left<d.count) { audio.playPickup(); changed(); }
@@ -483,7 +545,7 @@
       hud.updateRuntime(streamer.getStatus(),storageMode);
       const first=camera.mode==='first', hand=currentHandState();
       renderer.draw(world,camera.eye,camera.yaw,camera.pitch,locked()?player.target(world):null,cameraLiquid,animals.entities,
-        {weather,arrows:animals.arrows,drops:drops.drops,fallingBlocks:world.fallingBlocks,time:state.playSeconds,mining:input.miningTarget,hand:first?hand:null,
+        {weather,particles,camera,arrows:animals.arrows,drops:drops.drops,fallingBlocks:world.fallingBlocks,time:state.playSeconds,mining:input.miningTarget,hand:first?hand:null,
           playerModel:!first && camera.distance>=.65 ? {position:player.position,yaw:player.yaw,pitch:player.pitch,walkPhase:player.walkPhase,
             walkBob:player.walkBob,flash:player.flash,armor:state.armor,hand} : null});
     }

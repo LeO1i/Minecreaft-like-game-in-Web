@@ -18,6 +18,7 @@
   <script defer src="js/textures.js"></script>
   <script defer src="js/creatures-data.js"></script>
   <script defer src="js/models.js"></script>
+  <script defer src="js/particles.js"></script>
   <script defer src="js/renderer.js"></script>
   <script defer src="js/physics.js"></script>
   <script defer src="vendor/sql-wasm.js"></script>
@@ -38,25 +39,33 @@
       <progress id="mine-progress" max="1" hidden></progress>
       <progress id="cooldown" max="1" hidden></progress><strong id="hit"></strong>
     </div>
-    <div id="weather-status" class="block-label"></div>
-    <div id="camera-status" class="block-label"></div>
-    <div id="time-status" class="block-label"></div>
+    <div id="lock-prompt" class="block-label" hidden>Click anywhere to lock mouse</div>
+    <div id="hud-badges" class="hud-stack">
+      <div id="weather-status" class="block-label"></div>
+      <div id="camera-status" class="block-label"><span></span><span class="badge-key"> · F5/V</span></div>
+      <div id="time-status" class="block-label"></div>
+      <div class="block-label" id="runtime-status" role="status" hidden></div>
+      <div class="block-label" id="mute-status" hidden>Muted<span class="badge-key"> · M</span></div>
+    </div>
     <pre id="debug-hud" hidden></pre>
     <button class="block-label" id="keybind-hint" type="button"></button>
     <div class="block-label" id="bed-note" role="status" hidden></div>
-    <div class="block-label" id="runtime-status" role="status" hidden></div>
-    <div class="block-label" id="mute-status" hidden>Muted · M</div>
     <div id="flash"></div>
     <section class="hud" aria-label="Block hotbar">
       <p id="selected-block" class="block-label" aria-live="polite"></p>
-      <div class="vitals" id="vitals"><span id="armor" hidden></span><span id="hearts"></span><span id="air"></span><span id="hunger"></span></div>
-      <div id="hotbar" class="hotbar"></div>
+      <div class="vitals" id="vitals">
+        <span id="armor" role="meter" aria-label="Armor" aria-valuemin="0" aria-valuemax="20" aria-valuenow="0" hidden></span>
+        <span id="hearts" role="meter" aria-label="Health" aria-valuemin="0" aria-valuemax="20" aria-valuenow="20"></span>
+        <span id="air" role="meter" aria-label="Air" aria-valuemin="0" aria-valuemax="10" aria-valuenow="10"></span>
+        <span id="hunger" role="meter" aria-label="Hunger" aria-valuemin="0" aria-valuemax="20" aria-valuenow="20"></span>
+      </div>
+      <div id="hotbar" class="hotbar" data-impeccable-ignore="hard-offset-shadow"></div>
     </section>
-    <section id="picker" class="overlay" hidden>
+    <section id="picker" class="overlay" role="dialog" aria-modal="true" aria-labelledby="station" hidden>
       <div id="slot-tooltip" role="tooltip" hidden></div>
       <div id="drag-cursor" class="drag-cursor" hidden></div>
       <div class="menu">
-        <header><h2 id="station"></h2><button class="secondary" id="close-picker">Close (E)</button></header>
+        <header><h2 id="station"></h2><button class="secondary" id="close-picker" type="button">Close (E)</button></header>
         <p id="instructions"></p>
         <section id="creative-catalog" aria-label="Creative Catalog" hidden>
           <div class="recipe-tools">
@@ -64,7 +73,7 @@
             <select id="creative-filter" aria-label="Item category">
               <option>All</option><option>Blocks</option><option>Tools</option><option>Armor</option><option>Food</option><option>Materials</option>
             </select>
-            <button class="secondary danger" id="creative-trash">Trash / Clear cursor</button>
+            <button class="secondary danger" id="creative-trash" type="button" disabled>Clear carried stack</button>
           </div>
           <div id="creative-items" class="pack"></div>
         </section>
@@ -73,8 +82,8 @@
           <div id="grid"></div><b>→</b><div id="output"></div>
           <aside>
             <div class="recipe-tabs">
-              <button class="secondary" id="recipe-tab-craft" aria-controls="choices" aria-pressed="true"><span id="recipe-title">Quick Craft</span></button>
-              <button class="secondary" id="recipe-tab-book" aria-controls="recipe-book" aria-pressed="false">Recipe Book</button>
+              <button class="secondary" id="recipe-tab-craft" type="button" aria-controls="choices" aria-pressed="true"><span id="recipe-title">Quick Craft</span></button>
+              <button class="secondary" id="recipe-tab-book" type="button" aria-controls="recipe-book" aria-pressed="false">Recipe Book</button>
             </div>
             <div id="choices"></div>
             <div id="recipe-book" hidden>
@@ -94,10 +103,15 @@
         <h3>Hotbar</h3><div class="pack" id="belt"></div>
       </div>
     </section>
-    <section id="death" class="overlay" hidden>
-      <div class="menu"><h1>You Died</h1><p id="cause"></p><button class="secondary" id="respawn">Respawn</button></div>
+    <section id="death" class="overlay" role="dialog" aria-modal="true" aria-labelledby="death-title" hidden>
+      <div class="menu">
+        <h2 id="death-title">You Died</h2>
+        <p id="cause"></p>
+        <p id="death-note"></p>
+        <button class="secondary" id="respawn" type="button" aria-describedby="cause death-note">Respawn</button>
+      </div>
     </section>
-    <section id="overlay" class="overlay" aria-labelledby="menu-title">
+    <section id="overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="menu-title">
       <div class="menu">
         <div class="session">
         <h1 id="menu-title"><svg viewBox="0 0 32 34" aria-hidden="true"><path fill="#207b62" d="M1 9L16 1l15 8v16l-15 8L1 25z"/><path fill="#42ce93" d="M1 9l15 8v16L1 25z"/><path fill="#a0ffcd" d="M1 9L16 1l15 8-15 8z"/><path fill="#0d433f" d="M16 23l5-3v3l5-3v-4l5-3v12l-15 8z"/><path fill="#176251" d="M1 15l5 3v3l5 3v-4l5 3v10L1 25z"/></svg>Voxel<span>Craft</span></h1>
@@ -108,7 +122,7 @@
           <span id="state-saved">Not saved</span>
           <span id="menu-runtime" hidden></span>
         </div>
-        <button id="play" type="button" disabled>Click to play</button>
+        <button id="play" type="button" data-impeccable-ignore="hard-offset-shadow" disabled>Click to play</button>
         <div class="actions">
           <button id="toggle-gamemode" class="secondary" type="button">Mode: Survival</button>
           <button id="save-world" class="secondary" type="button">Save now</button>
@@ -122,32 +136,47 @@
           </div>
         </form>
         <p id="status" role="status" hidden></p>
-        <div class="control-heading"><h3>Controls</h3><button id="toggle-hint" class="secondary">Hide hint</button><button id="toggle-mute" class="secondary">Mute</button></div>
+        <div class="control-heading">
+        <details class="controls-drawer">
+        <summary><h2>Controls</h2></summary>
+        <h3>Movement</h3>
         <dl class="controls">
           <div><dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Move</dd></div>
           <div><dt><kbd>Space</kbd></dt><dd>Jump / swim up</dd></div>
-          <div><dt>Left click</dt><dd>Attack / hold to mine</dd></div>
-          <div><dt>Right click</dt><dd>Place / eat / use block or bucket</dd></div>
-          <div><dt><kbd>1</kbd>-<kbd>9</kbd> / Scroll</dt><dd>Select slot</dd></div>
-          <div><dt><kbd>E</kbd> / <kbd>Q</kbd></dt><dd>Inventory &amp; craft / drop one</dd></div>
           <div><dt><kbd>Shift</kbd></dt><dd>Sneak / fly down</dd></div>
           <div><dt><kbd>Ctrl</kbd> / double W</dt><dd>Sprint</dd></div>
-          <div><dt><kbd>G</kbd> / <kbd>F4</kbd></dt><dd>Creative / Survival mode</dd></div>
           <div><dt>Double Space</dt><dd>Toggle Creative flight · Space to rise</dd></div>
+        </dl>
+        <h3>Building &amp; Combat</h3>
+        <dl class="controls">
+          <div><dt>Left click</dt><dd>Attack / hold to mine</dd></div>
+          <div><dt>Right click</dt><dd>Place / eat / use block or bucket</dd></div>
           <div><dt>Middle click</dt><dd>Pick block</dd></div>
+        </dl>
+        <h3>Inventory</h3>
+        <dl class="controls">
+          <div><dt><kbd>1</kbd>-<kbd>9</kbd> / Scroll</dt><dd>Select slot</dd></div>
+          <div><dt><kbd>E</kbd> / <kbd>Q</kbd></dt><dd>Inventory &amp; craft / drop one</dd></div>
           <div><dt>Shift-click</dt><dd>Transfer stack / equip armor</dd></div>
+        </dl>
+        <h3>View &amp; World</h3>
+        <dl class="controls">
+          <div><dt><kbd>G</kbd> / <kbd>F4</kbd></dt><dd>Creative / Survival mode</dd></div>
           <div><dt><kbd>F3</kbd> / <kbd>T</kbd></dt><dd>Debug HUD / cycle weather</dd></div>
           <div><dt><kbd>F5</kbd> / <kbd>V</kbd></dt><dd>Cycle camera view</dd></div>
           <div><dt><kbd>N</kbd></dt><dd>Cycle time of day</dd></div>
           <div><dt><kbd>M</kbd> / <kbd>H</kbd></dt><dd>Mute / toggle controls hint</dd></div>
           <div><dt><kbd>Esc</kbd></dt><dd>Pause / resume</dd></div>
         </dl>
+        </details>
+        <div class="control-actions"><button id="toggle-hint" class="secondary" type="button">Hide hint</button><button id="toggle-mute" class="secondary" type="button">Mute</button></div>
+        </div>
         </div>
         <section class="manager" aria-labelledby="manager-title">
           <h2 id="manager-title">World Manager</h2>
           <div class="actions">
-            <button id="export-world" class="secondary" disabled>Export save</button>
-            <button id="import-world" class="secondary" disabled>Import save</button>
+            <button id="export-world" class="secondary" type="button" disabled>Export save</button>
+            <button id="import-world" class="secondary" type="button" disabled>Import save</button>
             <input id="import-file" type="file" accept=".json,application/json" hidden>
           </div>
           <div id="world-list"></div>

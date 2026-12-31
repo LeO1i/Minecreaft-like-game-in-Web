@@ -21,6 +21,25 @@ function near(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-10, `${actual} should be close to ${expected}`);
 }
 
+test('dragon jaw hinges down, pitch tilts the head and attack wings beat faster', () => {
+  const name='ender_dragon', parts=creatures[name];
+  models.setModels({[name]:parts.filter(p=>p.name==='ed_jaw')});
+  const closed=render(name),open=render(name,{jawOpen:1}),dive=render(name,{pitch:-.4});
+  for (let i=0;i<closed.length;i+=6) {
+    const y=closed[i+1]-.56,z=closed[i+2]+1.58;
+    near(open[i+1],.56+y*Math.cos(.55)+z*Math.sin(.55));
+    near(open[i+2],-1.58-y*Math.sin(.55)+z*Math.cos(.55));
+    if (z<-.2) assert.ok(open[i+1]<closed[i+1]);
+    assert.ok(dive[i+1]<closed[i+1]);
+  }
+  models.setModels({[name]:parts.filter(p=>p.anim==='wing_l')});
+  const orbit=render(name,{}, {time:.1*8.5/5.5});
+  for (const attackPhase of ['dive','breath']) {
+    const beat=render(name,{attackPhase},{time:.1});
+    beat.forEach((v,i)=>near(v,orbit[i]));
+  }
+});
+
 test('Blender export contains all species with colored, shaded quads', () => {
   assert.match(payload.generator, /^Blender 5\.3\.1\b/);
   for (const name of species) {
@@ -81,7 +100,15 @@ test('missing fetch, network, HTTP, parse and schema errors preserve loaded mode
   }
 });
 
-test('all species emit 24 finite floats per quad with palette UVs and original shading', () => {
+test('Blender exports emissive and ordinary parts for glowing creatures and tools', () => {
+  for (const key of ['enderman', 'ender_dragon', 'spider', 'blaze', 'ghast', 'FLINT_AND_STEEL', 'LAVA_BUCKET']) {
+    const parts = creatures[key] ?? payload.tools[key];
+    assert.ok(parts.some(part => part.emissive === true), key);
+    assert.ok(parts.some(part => part.emissive !== true), key);
+  }
+});
+
+test('all species emit 24 finite floats per quad with palette UVs and per-part shading', () => {
   for (const name of species) {
     const colors = [];
     const vertices = render(name, { moving: true, walk: 1 }, {
@@ -92,15 +119,55 @@ test('all species emit 24 finite floats per quad with palette UVs and original s
     let offset = 0;
     creatures[name].forEach((part, index) => {
       for (const quad of part.quads) {
+        assert.ok(quad.s > 0, part.name);
         for (let i = 0; i < 4; i++, offset += 6) {
           assert.deepEqual(vertices.slice(offset + 3, offset + 6),
-            [(index + 1.5) / 128, 1 - 0.5 / 128, quad.s]);
+            [(index + 1.5) / 128, 1 - 0.5 / 128, part.emissive === true ? -1.08 : quad.s]);
         }
       }
     });
     assert.equal(vertices.length, offset);
     assert.equal(vertices.length % 24, 0);
   }
+});
+
+test('damage and fuse flashes restore ordinary quad shading on emissive parts', () => {
+  const eye = creatures.enderman.find(part => part.emissive === true);
+  models.setModels({ enderman: [eye] });
+  for (const entity of [{ flash: 1 }, { fuse: 0.1 }]) {
+    const vertices = render('enderman', entity, { flashTile: 0 }, { fuseTime: 2 });
+    let offset = 5;
+    for (const quad of eye.quads) {
+      for (let i = 0; i < 4; i++, offset += 6) assert.equal(vertices[offset], quad.s);
+    }
+  }
+});
+
+test('Float32Array writer and array append identical entity data and report empty writes', () => {
+  const entity = { species: 'blaze', x: 1, y: 2, z: 3, yaw: 0.7 };
+  const build = vertices => models.buildEntityVertices(entity, { height: 1.8 },
+    { vertices, time: 0.37, colorToTile: () => 7 });
+  const array = [42];
+  assert.equal(build(array), true);
+  const writer = {
+    data: new Float32Array(array.length), length: 1,
+    push(x, y, z, u, v, s) {
+      this.data[this.length++] = x;
+      this.data[this.length++] = y;
+      this.data[this.length++] = z;
+      this.data[this.length++] = u;
+      this.data[this.length++] = v;
+      this.data[this.length++] = s;
+    }
+  };
+  writer.data[0] = 42;
+  assert.equal(build(writer), true);
+  assert.equal(writer.length, array.length);
+  assert.deepEqual(writer.data, Float32Array.from(array));
+
+  models.setModels({ blaze: [{ ...creatures.blaze[0], quads: [] }] });
+  assert.equal(build(array), false);
+  assert.equal(build(writer), false);
 });
 
 test('scale and quarter-turn yaw precede world translation', () => {
@@ -176,6 +243,15 @@ test('Blender export includes all 25 3D tool, weapon and bucket models with vali
     assert.equal(ok, true, key);
     assert.ok(verts.length > 0 && verts.length % 24 === 0, key);
     assert.ok(verts.every(Number.isFinite), key);
+    let offset = 5;
+    for (const part of payload.tools[key]) {
+      for (const quad of part.quads) {
+        assert.ok(quad.s > 0, part.name);
+        for (let i = 0; i < 4; i++, offset += 6) {
+          assert.equal(verts[offset], part.emissive === true ? -1.08 : quad.s, part.name);
+        }
+      }
+    }
   }
   assert.equal(models.buildToolVertices('MISSING_TOOL', () => {}, { colorToTile: () => 5 }), false);
 });

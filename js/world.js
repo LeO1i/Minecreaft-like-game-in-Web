@@ -264,34 +264,37 @@
     }
   }
 
-  const towers=Array.from({length:8},(_,i)=>[Math.round(24*Math.cos(i*Math.PI/4)),Math.round(24*Math.sin(i*Math.PI/4))]);
+  const END_ISLAND_RADIUS=64, END_SPAWN_Z=50, END_CITY_X=130;
+  const END_TOWERS=Array.from({length:10},(_,i)=>[Math.round(36*Math.cos(i*Math.PI/5)),Math.round(36*Math.sin(i*Math.PI/5))]);
+  const endTowerCap=(x,z,seed)=>76+Math.floor(sample(x,z,seed)*16);
+  Object.assign(game,{END_ISLAND_RADIUS,END_SPAWN_Z,END_CITY_X,END_TOWERS,endTowerCap});
   function endColumn(x,z,seed,fill) {
-    const r=Math.hypot(x,z), outer=Math.hypot(x-88,z);
+    const r=Math.hypot(x,z), outer=Math.hypot(x-END_CITY_X,z);
     const relief=noise(x/6,z/6,seed);
-    if (r<=39+relief*2) {
+    if (r<=END_ISLAND_RADIUS+relief*3) {
       const top=r<=5 ? 61 : 60+Math.floor(4*relief);
-      fill(48+Math.floor(12*(r/41)**2),top,game.END_STONE);
+      fill(46+Math.floor(14*(r/(END_ISLAND_RADIUS+3))**2),top,game.END_STONE);
       if (r<=3.5) fill(61,r>2.5?62:61,BEDROCK);
       if (!r) fill(62,65,BEDROCK);
-      if (Math.abs(x)<=2 && Math.abs(z-34)<=2) fill(64,64,OBSIDIAN);
-      for (const [tx,tz] of towers) {
-        if ((x-tx)**2+(z-tz)**2>5) continue;
-        const cap=74+Math.floor(sample(tx,tz,seed)*13);
+      if (Math.abs(x)<=2 && Math.abs(z-END_SPAWN_Z)<=2) fill(64,64,OBSIDIAN);
+      for (const [tx,tz] of END_TOWERS) {
+        if ((x-tx)**2+(z-tz)**2>6) continue;
+        const cap=endTowerCap(tx,tz,seed);
         fill(59,cap-1,OBSIDIAN);
         if (x===tx && z===tz) {
           fill(cap,cap,BEDROCK);
           fill(cap+1,cap+1,game.END_CRYSTAL);
         }
       }
-    } else if (outer<=15+relief*2) {
-      fill(52+Math.floor(9*(outer/17)**2),61,game.END_STONE);
-      const a=Math.abs(x-88), b=Math.abs(z), edge=Math.max(a,b), purpur=game.PURPUR_BLOCK;
-      if (edge>6) return;
-      for (let y=62;y<=80;y+=6) {
-        if (edge<=(y===80?6:4)) fill(y,y,purpur);
-        if (y===80) {
-          if (edge===6) fill(81,81,a===b?game.GLOWSTONE:purpur);
-        } else if (edge===4 && !(y===62 && a<=1)) {
+    } else if (outer<=20+relief*2) {
+      fill(52+Math.floor(9*(outer/22)**2),61,game.END_STONE);
+      const a=Math.abs(x-END_CITY_X), b=Math.abs(z), edge=Math.max(a,b), purpur=game.PURPUR_BLOCK;
+      if (edge>8) return;
+      for (let y=62;y<=92;y+=6) {
+        if (edge<=(y===92?8:6)) fill(y,y,purpur);
+        if (y===92) {
+          if (edge===8) fill(93,93,a===b?game.GLOWSTONE:purpur);
+        } else if (edge===6 && !(y===62 && a<=1)) {
           fill(y+1,y+1,purpur);
           fill(y+5,y+5,purpur);
           if (Math.min(a,b)>=3) fill(y+2,y+4,purpur);
@@ -299,9 +302,9 @@
         }
       }
       // Alternate stair flights so each landing connects to the next floor.
-      for (let floor=0;floor<3;floor++) {
+      for (let floor=0;floor<5;floor++) {
         const direction=floor%2?-1:1,base=62+floor*6;
-        if (x!==88+2*direction || b>2) continue;
+        if (x!==END_CITY_X+2*direction || b>2) continue;
         const step=3+z*direction;
         fill(base+step,base+step,purpur);
         if (step>=4) fill(base+6,base+6,AIR);
@@ -814,6 +817,7 @@
     }
 
     portalArrival(px,pz) {
+      if (this.dimension==='end') return this.spawn();
       const x=Math.floor(px),z=Math.floor(pz);
       // Portals are edits, including in chunks not streamed in yet.
       let closest=null, distance=16;
@@ -863,7 +867,7 @@
 
     spawn() {
       if (this.dimension!=='overworld') {
-        const end=this.dimension==='end', z=end?34:0, y=end?65:53;
+        const end=this.dimension==='end', z=end?END_SPAWN_Z:0, y=end?65:53;
         for (let x=-1;x<=1;x++) for (let dz=-1;dz<=1;dz++) {
           this.load(chunkCoord(x),chunkCoord(z+dz));
           if (!end && (x || dz)) continue;
@@ -872,7 +876,7 @@
             if (!blocks[this.getBlock(x,h,z+dz)].portal) this.setBlock(x,h,z+dz,AIR);
           }
         }
-        return end ? [0,65,34] : [.5,53,.5];
+        return end ? [0,y,z] : [.5,53,.5];
       }
       for (let radius = 0; radius <= 32; radius++) {
         for (let z = -radius; z <= radius; z++) {
